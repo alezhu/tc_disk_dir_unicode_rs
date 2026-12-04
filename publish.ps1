@@ -33,6 +33,15 @@ if ($cargoToml -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') {
 }
 $version = $Matches[1]
 
+# pluginst.inf правится руками — предупреждаем, если версия в нём отстала.
+$pluginst = Get-Content -LiteralPath (Join-Path $root "pluginst.inf") -Raw
+if ($pluginst -match '(?m)^\s*version\s*=\s*(\S+)') {
+    $pluginstVersion = $Matches[1]
+    if ($pluginstVersion -ne $version) {
+        Write-Warning "pluginst.inf says version=$pluginstVersion, Cargo.toml says $version"
+    }
+}
+
 # Цель -> имя файла внутри архива.
 $targets = @(
     [pscustomobject]@{ Triple = "i686-pc-windows-msvc";   File = "$crateName.wcx";   Machine = 0x014C }
