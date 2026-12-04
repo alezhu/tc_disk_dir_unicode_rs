@@ -318,18 +318,26 @@ pub(crate) unsafe fn process_file(
 
     // Source file (ask user for new path on failure)
     let mut src_path = format!("{}{}", ar.src_dir, ar.cur_file_name);
+    const MAX_VOLUME_RETRIES: u32 = 3;
+    let mut retries = 0;
     let mut src = loop {
         match File::open(&src_path) {
             Ok(f) => break f,
-            Err(_) => match ar.ask_volume(&src_path) {
-                None => return E_EOPEN,
-                Some(new_path) => {
-                    src_path = new_path;
-                    if let Some(p) = src_path.find(ar.cur_file_name.as_str()) {
-                        ar.src_dir = src_path[..p].to_owned();
+            Err(_) => {
+                if retries >= MAX_VOLUME_RETRIES {
+                    return E_EOPEN;
+                }
+                retries += 1;
+                match ar.ask_volume(&src_path) {
+                    None => return E_EOPEN,
+                    Some(new_path) => {
+                        src_path = new_path;
+                        if let Some(p) = src_path.find(ar.cur_file_name.as_str()) {
+                            ar.src_dir = src_path[..p].to_owned();
+                        }
                     }
                 }
-            },
+            }
         }
     };
 
