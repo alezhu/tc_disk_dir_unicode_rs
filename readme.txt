@@ -1,4 +1,4 @@
-Diskdir Unicode v1.0.0 - directory list plugin for Total Commander
+DiskDir Unicode - directory list plugin for Total Commander
 
 A Unicode-aware Rust port of the "diskdir" WCX plugin by Christian Ghisler.
 
@@ -75,5 +75,4 @@ This is free software, provided "as-is", without any warranty.
 History
 -------
 2026.12.04  Version 1.0.0
-            First public release: Rust implementation of the diskdir text
-            format, Unicode (W) exports, 32- and 64-bit builds.
+            First public release: Unicode file and folder names, 32- and 64-bit builds.

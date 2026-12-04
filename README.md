@@ -1,133 +1,92 @@
-# tc_disk_dir_unicode_rs
+# Diskdir Unicode
 
-Порт WCX-плагина [diskdir](https://www.ghisler.com/plugins.htm) для Total
-Commander на Rust. Создаёт текстовые списки (каталоги) выбранных файлов и
-каталогов, которые Total Commander затем открывает как архив.
+English | [Русский](README.ru.md)
 
-Оригинальный плагин написан Christian Ghisler на Delphi; здесь повторён его
-формат файла и интерфейс плагина, но добавлены полноценные Unicode-функции и
-сборка под 32- и 64-битный Total Commander.
+A directory list plugin (WCX) for [Total Commander](https://www.ghisler.com).
+It creates plain text catalogs of the files and folders you select, and Total
+Commander can then open such a catalog like an archive: you browse it, search
+in it and copy files from it back to disk.
 
-## Возможности
+The plugin is a Unicode-aware rewrite of the well-known "diskdir" plugin by
+Christian Ghisler, keeps its list format, and comes as a single package for
+both 32-bit and 64-bit Total Commander.
 
-- Экспорт ANSI-функций (`OpenArchive`, `ReadHeaderEx`, `ProcessFile`,
-  `PackFiles`, `SetChangeVolProc`, `SetProcessDataProc`, ...) и Unicode-функций
-  (`OpenArchiveW`, `ReadHeaderExW`, `ProcessFileW`, `PackFilesW`,
-  `SetChangeVolProcW`, `SetProcessDataProcW`, ...); Unicode используется
-  Total Commander 7.5 и новее.
-- Формат файла полностью совместим с diskdir: список открывается как архив,
-  извлечение копирует исходные файлы по записанным путям.
-- Кодировка: системная ANSI-кодовая страница; если в именах есть символы, не
-  представимые в ANSI, список пишется в UTF-8 с BOM.
-- Сборка под `i686-pc-windows-msvc` (`.wcx`) и `x86_64-pc-windows-msvc`
-  (`.wcx64`).
-- Готовый установочный архив с `pluginst.inf` для автоустановки.
+## What you can do with it
 
-## Установка
+- Build an index of a disk, a DVD or a network folder without copying any file
+  contents — the list stores names, sizes and timestamps only.
+- Open the list in Total Commander like an archive and look through it.
+- Copy a file out of the list: the plugin takes the original file from the
+  place recorded in the list.
+- Use file and folder names in any language, including names that the system
+  ANSI code page cannot represent.
+- Open the same list in Word, Excel or another editor (it is TAB-delimited) and
+  print it as a catalog.
 
-### Из zip-архива (Total Commander 6.5 и новее)
+## Installation
 
-1. Скачайте `tc_diskdir_unicode_<версия>.zip` из раздела Releases.
-2. Откройте архив в Total Commander и нажмите Enter на `pluginst.inf`.
-3. Total Commander сам поставит 32- или 64-битную версию, подходящую ему.
+### Automatic (Total Commander 6.5 and later)
 
-### Вручную
+1. Download `tc_diskdir_unicode_<version>.zip` from the Releases page.
+2. Open the zip inside Total Commander and press Enter on `pluginst.inf`.
+3. Follow the prompts. Total Commander installs the 32-bit or the 64-bit
+   version, whichever matches the Total Commander you are running.
 
-1. Скопируйте `tc_diskdir_unicode.wcx` (32 бита) или
-   `tc_diskdir_unicode.wcx64` (64 бита) в любой каталог.
-2. `Конфигурация` → `Настройки` → `Архиваторы` (`Packer`).
-3. Нажмите `Настроить расширения WCX`.
-4. Введите расширение, например `lst`.
-5. Нажмите `Новый тип` и выберите файл `.wcx` / `.wcx64`.
+### Manual
 
-## Использование
+1. Unpack `tc_diskdir_unicode.wcx` (32-bit) or `tc_diskdir_unicode.wcx64`
+   (64-bit) to any folder.
+2. In Total Commander open Configuration - Options - Packer.
+3. Click "Configure packer extension WCXs".
+4. Type a file extension, for example `lst`.
+5. Click "New type" and select the `.wcx` / `.wcx64` file.
+6. Confirm with OK.
 
-1. Выделите каталоги и файлы, которые нужно занести в список.
-2. Откройте целевой каталог в противоположной панели.
-3. Нажмите `Упаковать` (Alt+F5) и выберите расширение, например `lst`.
-4. Нажмите OK.
+## Usage
 
-## Формат файла
+1. Select the folders and files you want to list.
+2. Open the destination folder in the opposite panel.
+3. Press Pack (Alt+F5) and choose your extension, for example `lst`.
+4. Press OK.
 
-Обычный текст, переводы строк CRLF:
+The resulting file is an ordinary text file, so you can view it, edit it or
+open it in a spreadsheet at any time.
+
+## The list file
+
+One line per item, fields separated by TAB:
 
 ```
-[необязательная первая строка без TAB: исходный каталог, например C:\]
-имя<TAB>размер<TAB>ГГГГ.ММ.ДД<TAB>ЧЧ:ММ.СС
+[optional first line: the source folder, for example C:\]
+name<TAB>size<TAB>YYYY.MM.DD<TAB>HH:MM.SS
 ```
 
-Имена каталогов заканчиваются на `\`.
+Folder names end with a backslash. Files are read from the source folder
+recorded in the list, so a catalog of a removable disk works again as soon as
+that disk is available.
 
-Файл читается как ANSI; если он начинается с UTF-8 BOM — как UTF-8. При
-упаковке UTF-8 с BOM пишется только тогда, когда в именах есть символы, не
-представимые в ANSI-кодовой странице.
+## Notes
 
-## Сборка
+- Nothing is compressed: the list is a catalog, not a copy of your data.
+- The plugin shows an "About" box from the Packer configuration dialog.
+- Both 32-bit and 64-bit Total Commander are supported by the same package.
 
-Требования: Rust (MSVC-тулчейн) и компоненты целей:
+## Building from source
+
+You need Rust with the MSVC toolchain. Then:
 
 ```powershell
-rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc
+.\build.ps1      # build both versions
+.\publish.ps1    # build the installation zip in dist\
 ```
 
-### Обычная сборка
+## Credits
 
-```powershell
-.\build.ps1          # release, можно -DebugBuild
-```
+- Christian Ghisler for the original diskdir plugin, its list format and the
+  plugin interface ([ghisler.com](https://www.ghisler.com)).
+- Alexandr Zhuravlev — this port, 2026.
 
-Результат — обычные библиотеки Cargo:
+## License
 
-```
-target\i686-pc-windows-msvc\release\tc_diskdir_unicode.dll
-target\x86_64-pc-windows-msvc\release\tc_diskdir_unicode.dll
-```
-
-Cargo всегда называет `cdylib` файлом `.dll`; расширение `.wcx` / `.wcx64`
-появляется на этапе публикации.
-
-### Сборка установочного архива
-
-```powershell
-.\publish.ps1
-```
-
-Скрипт делает релизную сборку, проверяет разрядность PE-файлов и собирает
-`dist\tc_diskdir_unicode_<версия>.zip`:
-
-```
-pluginst.inf
-readme.txt
-tc_diskdir_unicode.wcx     — 32 бита
-tc_diskdir_unicode.wcx64   — 64 бита
-```
-
-Файлы `readme.txt` и `pluginst.inf` лежат в корне репозитория и правятся там;
-версия для архива и `pluginst.inf` берётся из `Cargo.toml` (в `pluginst.inf`
-версию нужно обновлять руками).
-
-## Структура проекта
-
-```
-src\ffi.rs       — ABI: структуры, коды ошибок, флаги, сигнатуры колбэков
-src\exports.rs   — extern-функции плагина (только маршалинг указателей)
-src\archive.rs   — чтение списка, заголовки для TC, извлечение файлов
-src\pack.rs      — упаковка каталога в текстовый список
-src\dos_time.rs  — DOS-время <-> SYSTEMTIME/FILETIME
-src\encoding.rs  — ANSI/UTF-16/UTF-8 и C-строки
-build.rs         — подключение diskdir.def для 32-битной stdcall-сборки
-diskdir.def      — экспорт «голых» имён вместо _Name@N (x86)
-build.ps1        — сборка обеих разрядностей
-publish.ps1      — установочный zip в dist
-```
-
-## Благодарности
-
-- Christian Ghisler — оригинальный плагин diskdir, формат списка и интерфейс
-  плагина ([ghisler.com](https://www.ghisler.com)).
-- Автор порта — Alexandr Zhuravlev, 2026.
-
-## Лицензия
-
-Свободное ПО, распространяется «как есть», без каких-либо гарантий — как и
-оригинальный diskdir.
+Free software, provided "as is", without any warranty — the same terms as the
+original diskdir.

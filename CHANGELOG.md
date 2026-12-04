@@ -1,23 +1,23 @@
 # Changelog
 
-Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
-версии — [Semantic Versioning](https://semver.org/lang/ru/).
+All notable changes to this project are documented in this file.
 
-## [1.0.0] — 2026-12-04
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/).
 
-### Добавлено
+## [1.0.0] - 2026-12-04
 
-- Порт WCX-плагина diskdir на Rust: чтение текстового списка, заголовки для
-  Total Commander, извлечение файлов по записанным путям.
-- Упаковка каталога в список (`PackFiles` / `PackFilesW`) с сохранением
-  размеров и DOS-времени.
-- Unicode-экспорты `OpenArchiveW`, `ReadHeaderExW`, `ProcessFileW`,
-  `PackFilesW`, `SetChangeVolProcW`, `SetProcessDataProcW` рядом с ANSI-версиями.
-- Автоматический выбор кодировки: ANSI, UTF-8+BOM при наличии символов, не
-  представимых в ANSI-кодовой странице.
-- Сборка под 32 (`i686-pc-windows-msvc`) и 64 (`x86_64-pc-windows-msvc`) бита;
-  для x86 подключён `diskdir.def`, чтобы экспортировать «голые» имена.
-- Скрипты `build.ps1` (сборка обеих разрядностей) и `publish.ps1`
-  (установочный zip с `pluginst.inf`, `readme.txt`, `.wcx` и `.wcx64`).
+### Added
+
+- Create a catalog of the selected files and folders, and open it in Total
+  Commander like an archive.
+- Copy files back from a catalog; the plugin takes the originals from the
+  locations recorded in the list.
+- Full support for file and folder names in any language, including names that
+  the system code page cannot represent.
+- One installation package for 32-bit and 64-bit Total Commander.
+- Automatic installation from the zip archive.
+- The list can be opened in Word, Excel and other editors that understand
+  TAB-delimited text.
 
 [1.0.0]: https://github.com/alezhu/tc_disk_dir_unicode_rs/releases
