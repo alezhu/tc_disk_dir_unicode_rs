@@ -1,21 +1,21 @@
-//! Логика архива diskdir: хэндл открытого архива, разбор текстового
-//! формата, заполнение заголовков для Total Commander и извлечение файлов.
+//! diskdir archive logic: open archive handle, text format parsing,
+//! header population for Total Commander, and file extraction.
 //!
-//! Формат (CRLF):
-//!   [необязательная первая строка без TAB: исходный каталог, напр. "C:\"]
-//!   имя<TAB>размер<TAB>год.месяц.день<TAB>часы:минуты.секунды
-//! Имена каталогов заканчиваются на '\'.
+//! Format (CRLF):
+//!   [optional first line without TAB: source directory, e.g. "C:\"]
+//!   name<TAB>size<TAB>year.month.day<TAB>hours:minutes.seconds
+//! Directory names end with '\'.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::ptr::{self, addr_of_mut};
 
-use crate::dos_time::{parse_dos_time, set_file_dos_time};
+use crate::dos_time::{parse_dos_time, set_file_dos_time_by_path};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 use crate::ffi::*;
 
-/// Один разобранный элемент архива.
+/// A single parsed archive entry.
 pub(crate) struct Entry {
     pub(crate) file_name: String,
     pub(crate) is_dir: bool,
@@ -23,7 +23,7 @@ pub(crate) struct Entry {
     pub(crate) dos_time: i32,
 }
 
-/// Состояние открытого архива; адрес этой структуры и есть `Handle`.
+/// Open archive state; the address of this struct is the `Handle`.
 pub(crate) struct Archive {
     name: String,
     reader: BufReader<File>,
@@ -41,7 +41,7 @@ pub(crate) struct Archive {
 }
 
 impl Archive {
-    /// Имя архива так, как его передал Total Commander.
+    /// Archive name as passed by Total Commander.
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -91,7 +91,7 @@ impl Archive {
         }
     }
 
-    /// Общая часть ReadHeader / ReadHeaderEx / ReadHeaderExW.
+    /// Common part of ReadHeader / ReadHeaderEx / ReadHeaderExW.
     pub(crate) fn next_entry(&mut self) -> Result<Entry, i32> {
         let mut line = self.next_line()?;
 
@@ -117,7 +117,7 @@ impl Archive {
             name.to_owned()
         };
 
-        // "C:\dir\f" -> "dir\f" (пропускаем ':' и следующий символ)
+        // "C:\dir\f" -> "dir\f" (skip ':' and the following character)
         let file_name: String = match full.find(':') {
             Some(i) => full[i + 1..].chars().skip(1).collect(),
             None => full.clone(),
@@ -138,7 +138,7 @@ impl Archive {
         Ok(Entry { file_name, is_dir, size, dos_time })
     }
 
-    /// Спросить у TC новое расположение исходного файла (ANSI или Unicode колбэк).
+    /// Ask TC for a new source file location (ANSI or Unicode callback).
     unsafe fn ask_volume(&self, path: &str) -> Option<String> {
         if let Some(cb) = self.change_vol_w {
             let mut buf = [0u16; 1024];
@@ -160,7 +160,7 @@ impl Archive {
     }
 }
 
-/// Получить `Archive` по хэндлу, отданному Total Commander.
+/// Get `Archive` from the handle returned to Total Commander.
 pub(crate) unsafe fn archive_from_handle<'a>(h: Handle) -> Option<&'a mut Archive> {
     if h == 0 || h == -1 {
         None
@@ -169,7 +169,7 @@ pub(crate) unsafe fn archive_from_handle<'a>(h: Handle) -> Option<&'a mut Archiv
     }
 }
 
-/// Открыть архив и вернуть хэндл (0 при ошибке, код — в `open_result`).
+/// Open archive and return handle (0 on error, code in `open_result`).
 pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
     match File::open(&name) {
         Ok(f) => {
@@ -205,14 +205,14 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
     }
 }
 
-/// Release-хэндл: освободить состояние архива.
+/// Release handle: free archive state.
 pub(crate) unsafe fn close(h: Handle) {
     if h != 0 && h != -1 {
         drop(Box::from_raw(h as *mut Archive));
     }
 }
 
-// ------------------------------------------------- заполнение заголовков
+// ------------------------------------------------- header filling
 
 fn size_parts(size: Option<u64>) -> (i32, i32) {
     match size {
@@ -250,7 +250,7 @@ pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: 
 }
 
 pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, e: &Entry) {
-    // Reserved не трогаем: его размер в заголовке TC не зависит от нас.
+    // Don't touch Reserved: its size in TC header doesn't depend on us.
     let head = std::mem::offset_of!(HeaderDataExW, reserved);
     ptr::write_bytes(data as *mut u8, 0, head);
     copy_wide(addr_of_mut!((*data).arc_name) as *mut u16, 1024, arc_name);
@@ -266,7 +266,7 @@ pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, 
     (*data).file_time = e.dos_time;
 }
 
-// ------------------------------------------------------------- извлечение
+// ------------------------------------------------------------- extraction
 
 fn create_valid_outfile(path: &str) -> io::Result<File> {
     match File::create(path) {
@@ -281,7 +281,7 @@ fn create_valid_outfile(path: &str) -> io::Result<File> {
     }
 }
 
-/// ProcessFile / ProcessFileW: извлечь или проверить текущий элемент.
+/// ProcessFile / ProcessFileW: extract or test current entry.
 pub(crate) unsafe fn process_file(
     ar: &mut Archive,
     operation: i32,
@@ -292,7 +292,7 @@ pub(crate) unsafe fn process_file(
         return 0; // PK_SKIP
     }
 
-    // Целевой путь
+    // Target path
     let mut trg = String::new();
     if let Some(dp) = dest_path {
         trg = dp;
@@ -303,12 +303,12 @@ pub(crate) unsafe fn process_file(
     if operation == PK_EXTRACT {
         match dest_name {
             Some(n) => trg.push_str(&n),
-            // как в оригинале: добавляется полный относительный путь
+            // as in original: full relative path is appended
             None => trg.push_str(&ar.cur_file_name),
         }
     }
 
-    // Каталоги: просто создаём
+    // Directories: just create
     if ar.cur_is_dir {
         if operation == PK_EXTRACT && fs::create_dir_all(&trg).is_err() {
             return E_ECREATE;
@@ -316,7 +316,7 @@ pub(crate) unsafe fn process_file(
         return 0;
     }
 
-    // Исходный файл (при неудаче спрашиваем у пользователя новый путь)
+    // Source file (ask user for new path on failure)
     let mut src_path = format!("{}{}", ar.src_dir, ar.cur_file_name);
     let mut src = loop {
         match File::open(&src_path) {
@@ -333,8 +333,12 @@ pub(crate) unsafe fn process_file(
         }
     };
 
+    // Use temp file: write to *.tmp, rename on success, delete on error/cancel.
+    let mut tmp_path = trg.clone();
+    tmp_path.push_str(".tmp");
+
     let mut out = if operation == PK_EXTRACT {
-        match create_valid_outfile(&trg) {
+        match create_valid_outfile(&tmp_path) {
             Ok(f) => Some(f),
             Err(_) => return E_ECREATE,
         }
@@ -342,7 +346,7 @@ pub(crate) unsafe fn process_file(
         None
     };
 
-    // имя файла для колбэка прогресса
+    // filename for progress callback
     let mut name_a = string_to_ansi(&ar.cur_file_name);
     name_a.push(0);
     let mut name_w = wide(&ar.cur_file_name);
@@ -350,18 +354,23 @@ pub(crate) unsafe fn process_file(
         ar.cur_unp_size > 0 && (ar.process_data_w.is_some() || ar.process_data.is_some());
 
     let mut buf = vec![0u8; 32768];
+    let mut result = 0i32;
     loop {
         let n = match src.read(&mut buf) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return E_EREAD,
+            Err(_) => {
+                result = E_EREAD;
+                break;
+            }
         };
         if n == 0 {
             break;
         }
         if let Some(o) = out.as_mut() {
             if o.write_all(&buf[..n]).is_err() {
-                return E_EWRITE;
+                result = E_EWRITE;
+                break;
             }
         }
         if show_progress {
@@ -371,13 +380,28 @@ pub(crate) unsafe fn process_file(
                 (ar.process_data.unwrap())(name_a.as_mut_ptr(), n as i32)
             };
             if go == 0 {
-                return 0; // прервано пользователем (как UnRAR.DLL — без ошибки)
+                result = 0; // cancelled by user (like UnRAR.DLL — no error)
+                break;
             }
         }
     }
 
-    if let Some(o) = out.as_ref() {
-        set_file_dos_time(o, ar.cur_file_time);
+    // Drop out before filesystem ops (file gets closed)
+    drop(out);
+
+    if result == 0 && operation == PK_EXTRACT {
+        // Set time on temp file
+        let _ = set_file_dos_time_by_path(&tmp_path, ar.cur_file_time);
+        // Atomic replace (on Windows rename is atomic for same-volume replacement)
+        if fs::rename(&tmp_path, &trg).is_err() {
+            result = E_EWRITE;
+        }
     }
-    0
+
+    // On any error or cancel, delete temp file
+    if result != 0 || operation != PK_EXTRACT {
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    result
 }

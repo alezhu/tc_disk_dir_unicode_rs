@@ -1,8 +1,8 @@
-//! Время в формате diskdir.
+//! Time in diskdir format.
 //!
-//! Архив хранит время текстом (`год.месяц.день`, `часы:минуты.секунды`),
-//! Total Commander ожидает DOS-время в виде `(дата << 16) | время`,
-//! а файловой системе нужно `SYSTEMTIME`/`FILETIME`.
+//! Archive stores time as text (`year.month.day`, `hours:minutes.seconds`),
+//! Total Commander expects DOS time as `(date << 16) | time`,
+//! while filesystem needs `SYSTEMTIME`/`FILETIME`.
 
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
@@ -14,14 +14,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
 
-/// DOS-время: (дата << 16) | время.
+/// DOS time: (date << 16) | time.
 pub(crate) fn pack_dos_time(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16) -> i32 {
     let date = ((y.wrapping_sub(1980) as u32) << 9) | ((mo as u32) << 5) | d as u32;
     let time = ((h as u32) << 11) | ((mi as u32) << 5) | (s as u32 >> 1);
     ((date << 16) | time) as i32
 }
 
-/// "год.месяц.день" + "ч:мин.сек" -> DOS-время, либо -1 (время неизвестно).
+/// "year.month.day" + "h:min.sec" -> DOS time, or -1 (unknown time).
 pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
     let Some(date) = date else { return -1 };
     let mut it = date.split('.').map(|s| s.trim().parse::<u16>().ok());
@@ -44,7 +44,7 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
     pack_dos_time(y, mo, d, h, mi, s)
 }
 
-/// FILETIME (100-нс с 1601 UTC) -> локальное SYSTEMTIME.
+/// FILETIME (100-ns since 1601 UTC) -> local SYSTEMTIME.
 pub(crate) fn local_systemtime_from_filetime(t: u64) -> SYSTEMTIME {
     let ft = FILETIME {
         dwLowDateTime: t as u32,
@@ -59,7 +59,40 @@ pub(crate) fn local_systemtime_from_filetime(t: u64) -> SYSTEMTIME {
     }
 }
 
-/// Выставить файлу время из DOS-формата (для извлечения из архива).
+/// Set file time from DOS format by path (file must be closed).
+pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> std::io::Result<()> {
+    if dos == -1 {
+        return Ok(());
+    }
+    let t = dos as u32;
+    unsafe {
+        let date = (t >> 16) as u16;
+        let time = (t & 0xFFFF) as u16;
+        let st = SYSTEMTIME {
+            wYear: ((date >> 9) & 0x7F) + 1980,
+            wMonth: (date >> 5) & 0x0F,
+            wDayOfWeek: 0,
+            wDay: date & 0x1F,
+            wHour: time >> 11,
+            wMinute: (time >> 5) & 0x3F,
+            wSecond: (time & 0x1F) * 2,
+            wMilliseconds: 0,
+        };
+        let mut local: FILETIME = std::mem::zeroed();
+        let mut utc: FILETIME = std::mem::zeroed();
+        if SystemTimeToFileTime(&st, &mut local) != 0
+            && LocalFileTimeToFileTime(&local, &mut utc) != 0
+        {
+            use std::fs::OpenOptions;
+            use std::os::windows::io::AsRawHandle;
+            let f = OpenOptions::new().write(true).open(path)?;
+            SetFileTime(f.as_raw_handle(), null(), null(), &utc);
+        }
+    }
+    Ok(())
+}
+
+/// Set file time from DOS format (for archive extraction).
 pub(crate) fn set_file_dos_time(f: &File, dos: i32) {
     if dos == -1 {
         return;

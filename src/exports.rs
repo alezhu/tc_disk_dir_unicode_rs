@@ -1,7 +1,7 @@
-//! Экспортируемые функции WCX-плагина (ANSI и Unicode).
+//! Exported WCX plugin functions (ANSI and Unicode).
 //!
-//! Слой намеренно тонкий: только маршалинг «сырых» указателей Total
-//! Commander в Rust-типы и обратно. Вся логика — в `archive`, `pack`,
+//! Intentionally thin layer: only marshaling "raw" Total Commander
+//! pointers to Rust types and back. All logic is in `archive`, `pack`,
 //! `dos_time`, `encoding`.
 
 use windows_sys::Win32::Foundation::HWND;
@@ -14,7 +14,7 @@ use crate::encoding::{ansi_list, cstr, opt_cstr, opt_wstr, wide, wide_list, wstr
 use crate::ffi::*;
 use crate::pack;
 
-// ------------------------------------------------------ экспорт: ANSI
+// ------------------------------------------------------ export: ANSI
 
 #[no_mangle]
 pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle {
@@ -22,7 +22,7 @@ pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle 
     let name = cstr(d.arc_name);
     let mut open_result = 0;
     let h = open(name, &mut open_result);
-    // По спецификации WCX open_result = 0 при успехе, иначе код ошибки.
+    // Per WCX spec open_result = 0 on success, else error code.
     d.open_result = if h == 0 { open_result } else { 0 };
     h
 }
@@ -101,7 +101,7 @@ pub unsafe extern "system" fn DeleteFiles(_packed_file: *const u8, _delete_list:
     E_NOT_SUPPORTED
 }
 
-// --------------------------------------------------- экспорт: Unicode
+// --------------------------------------------------- export: Unicode
 
 #[no_mangle]
 pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handle {
@@ -173,7 +173,7 @@ pub unsafe extern "system" fn DeleteFilesW(_packed_file: *const u16, _delete_lis
     E_NOT_SUPPORTED
 }
 
-// --------------------------------------- экспорт: без Unicode-версий
+// --------------------------------------- export: no Unicode versions
 
 #[no_mangle]
 pub unsafe extern "system" fn GetPackerCaps() -> i32 {

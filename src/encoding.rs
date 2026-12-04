@@ -1,6 +1,6 @@
-//! Преобразования между Rust-строками, ANSI (системная кодовая страница)
-//! и UTF-16, а также чтение C-строк и списков, которыми обменивается
-//! Total Commander.
+//! Conversions between Rust strings, ANSI (system code page)
+//! and UTF-16, plus reading C-strings and lists exchanged
+//! with Total Commander.
 
 use std::ffi::{c_char, CStr};
 use std::ptr::{null, null_mut};
@@ -8,7 +8,7 @@ use std::slice;
 
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_ACP};
 
-/// ANSI-байты -> строка (через текущую кодовую страницу системы).
+/// ANSI bytes -> string (via system code page).
 pub(crate) fn ansi_to_string(b: &[u8]) -> String {
     if b.is_empty() {
         return String::new();
@@ -24,7 +24,7 @@ pub(crate) fn ansi_to_string(b: &[u8]) -> String {
     }
 }
 
-/// Строка -> ANSI-байты.
+/// String -> ANSI bytes.
 pub(crate) fn string_to_ansi(s: &str) -> Vec<u8> {
     let w: Vec<u16> = s.encode_utf16().collect();
     if w.is_empty() {
@@ -45,7 +45,7 @@ pub(crate) fn string_to_ansi(s: &str) -> Vec<u8> {
     }
 }
 
-/// true, если строка без потерь переводится в ANSI-кодовую страницу.
+/// true if string losslessly converts to ANSI code page.
 pub(crate) fn ansi_representable(s: &str) -> bool {
     let w: Vec<u16> = s.encode_utf16().collect();
     if w.is_empty() {
@@ -89,7 +89,7 @@ pub(crate) unsafe fn opt_wstr(p: *const u16) -> Option<String> {
     if p.is_null() { None } else { Some(wstr(p)) }
 }
 
-/// Список ANSI-строк, заканчивающийся двойным нулём (AddList / DeleteList).
+/// List of ANSI strings terminated by double null (AddList / DeleteList).
 pub(crate) unsafe fn ansi_list(mut p: *const u8) -> Vec<String> {
     let mut v = Vec::new();
     if p.is_null() {
@@ -103,7 +103,7 @@ pub(crate) unsafe fn ansi_list(mut p: *const u8) -> Vec<String> {
     v
 }
 
-/// Список UTF-16 строк, заканчивающийся двойным нулём.
+/// List of UTF-16 strings terminated by double null.
 pub(crate) unsafe fn wide_list(mut p: *const u16) -> Vec<String> {
     let mut v = Vec::new();
     if p.is_null() {
@@ -140,7 +140,7 @@ pub(crate) unsafe fn copy_wide(dst: *mut u16, cap: usize, s: &str) {
     *dst.add(n) = 0;
 }
 
-/// Строка -> NUL-терминированный UTF-16 буфер (для вызовов Win32).
+/// String -> NUL-terminated UTF-16 buffer (for Win32 calls).
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }

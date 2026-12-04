@@ -1,4 +1,4 @@
-//! Логика упаковки каталога в текстовый архив (PackFiles / PackFilesW).
+//! Logic for packing a directory into a text archive (PackFiles / PackFilesW).
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -12,7 +12,7 @@ use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NOT_SUPPORTED,
 };
 
-/// Колбэки прогресса упаковки: TC передаёт их с хэндлом -1.
+/// Packer progress callbacks: TC passes them with handle -1.
 static PACKER_PROCESS_DATA: Mutex<Option<ProcessDataProc>> = Mutex::new(None);
 static PACKER_PROCESS_DATA_W: Mutex<Option<ProcessDataProcW>> = Mutex::new(None);
 
@@ -24,7 +24,7 @@ pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
     *PACKER_PROCESS_DATA_W.lock().unwrap() = proc_;
 }
 
-/// Прогресс упаковки: сначала Unicode-колбэк, затем ANSI. false = прервать.
+/// Packer progress: Unicode callback first, then ANSI. false = abort.
 fn progress(name: &str, size: u64) -> bool {
     let sz = size.min(i32::MAX as u64) as i32;
     let w = *PACKER_PROCESS_DATA_W.lock().unwrap();
@@ -41,7 +41,7 @@ fn progress(name: &str, size: u64) -> bool {
     true
 }
 
-/// Записать список элементов в текстовый архив. Возвращает код WCX.
+/// Write item list to text archive. Returns WCX error code.
 pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     if Path::new(packed).exists() {
         return E_NOT_SUPPORTED;
@@ -71,7 +71,7 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         if is_dir {
             rel.push('\\');
         } else if !src.is_empty() {
-            // сохраняем только имя файла
+            // save only filename
             if let Some(i) = rel.rfind('\\') {
                 rel = rel[i + 1..].to_owned();
             }
@@ -90,7 +90,7 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         }
     }
 
-    // Запись: ANSI, а если есть не-ANSI символы — UTF-8 с BOM
+    // Write: ANSI, but if non-ANSI chars exist — UTF-8 with BOM
     let utf8 = lines.iter().any(|l| !ansi_representable(l));
     let mut w = BufWriter::new(file);
     let res: io::Result<()> = (|| {

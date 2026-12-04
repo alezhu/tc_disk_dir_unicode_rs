@@ -1,14 +1,13 @@
-//! Объявления FFI-интерфейса WCX-плагина Total Commander.
+//! FFI declarations for Total Commander WCX plugin interface.
 //!
-//! Здесь только то, что должно совпадать с оригинальным `diskdir.h`
-//! байт в байт: коды ошибок, флаги, структуры и сигнатуры колбэков.
-//! Никакой логики — чтобы ABI-часть можно было сверять отдельно от
-//! реализации.
+//! Only what must match the original `diskdir.h` byte-for-byte:
+//! error codes, flags, structs, and callback signatures.
+//! No logic — so ABI can be verified separately from implementation.
 
-/// Непрозрачный хэндл архива, который плагин возвращает Total Commander.
+/// Opaque archive handle returned by plugin to Total Commander.
 pub type Handle = isize;
 
-// -------------------------------------------------------- коды ошибок WCX
+// -------------------------------------------------------- WCX error codes
 
 pub const E_END_ARCHIVE: i32 = 10;
 pub const E_NO_MEMORY: i32 = 11;
@@ -26,18 +25,18 @@ pub const E_NO_FILES: i32 = 22;
 pub const E_TOO_MANY_FILES: i32 = 23;
 pub const E_NOT_SUPPORTED: i32 = 24;
 
-// ------------------------------------------------ операции ProcessFile
+// ------------------------------------------------ ProcessFile operations
 
 pub const PK_SKIP: i32 = 0;
 pub const PK_TEST: i32 = 1;
 pub const PK_EXTRACT: i32 = 2;
 
-// ------------------------------------------------- режим ChangeVolProc
+// ------------------------------------------------- ChangeVolProc mode
 
 pub const PK_VOL_ASK: i32 = 0;
 pub const PK_VOL_NOTIFY: i32 = 1;
 
-// ------------------------------------------------------ флаги GetPackerCaps
+// ------------------------------------------------------ GetPackerCaps flags
 
 pub const PK_CAPS_NEW: i32 = 1;
 pub const PK_CAPS_MODIFY: i32 = 2;
@@ -47,14 +46,14 @@ pub const PK_CAPS_OPTIONS: i32 = 16;
 
 pub const FILE_ATTRIBUTE_DIRECTORY: i32 = 0x10;
 
-// --------------------------------------------------------------- колбэки
+// --------------------------------------------------------------- callbacks
 
 pub type ChangeVolProc = unsafe extern "system" fn(arc_name: *mut u8, mode: i32) -> i32;
 pub type ProcessDataProc = unsafe extern "system" fn(file_name: *mut u8, size: i32) -> i32;
 pub type ChangeVolProcW = unsafe extern "system" fn(arc_name: *mut u16, mode: i32) -> i32;
 pub type ProcessDataProcW = unsafe extern "system" fn(file_name: *mut u16, size: i32) -> i32;
 
-// --------------------------------------------------------------- структуры
+// --------------------------------------------------------------- structs
 
 #[repr(C, packed(1))]
 pub struct HeaderData {
