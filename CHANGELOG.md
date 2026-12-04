@@ -20,4 +20,4 @@
 - Скрипты `build.ps1` (сборка обеих разрядностей) и `publish.ps1`
   (установочный zip с `pluginst.inf`, `readme.txt`, `.wcx` и `.wcx64`).
 
-[1.0.0]: https://github.com/alezhu/tc_disk_dir_unicode_rs/releases/tag/v1.0.0
+[1.0.0]: https://github.com/alezhu/tc_disk_dir_unicode_rs/releases
