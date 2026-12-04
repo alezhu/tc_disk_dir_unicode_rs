@@ -1,0 +1,163 @@
+//! Преобразования между Rust-строками, ANSI (системная кодовая страница)
+//! и UTF-16, а также чтение C-строк и списков, которыми обменивается
+//! Total Commander.
+
+use std::ffi::{c_char, CStr};
+use std::ptr::{null, null_mut};
+use std::slice;
+
+use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_ACP};
+
+/// ANSI-байты -> строка (через текущую кодовую страницу системы).
+pub(crate) fn ansi_to_string(b: &[u8]) -> String {
+    if b.is_empty() {
+        return String::new();
+    }
+    unsafe {
+        let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, null_mut(), 0);
+        if n <= 0 {
+            return String::from_utf8_lossy(b).into_owned();
+        }
+        let mut w = vec![0u16; n as usize];
+        MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, w.as_mut_ptr(), n);
+        String::from_utf16_lossy(&w)
+    }
+}
+
+/// Строка -> ANSI-байты.
+pub(crate) fn string_to_ansi(s: &str) -> Vec<u8> {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    if w.is_empty() {
+        return Vec::new();
+    }
+    unsafe {
+        let n = WideCharToMultiByte(
+            CP_ACP, 0, w.as_ptr(), w.len() as i32, null_mut(), 0, null(), null_mut(),
+        );
+        if n <= 0 {
+            return s.as_bytes().to_vec();
+        }
+        let mut out = vec![0u8; n as usize];
+        WideCharToMultiByte(
+            CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, null(), null_mut(),
+        );
+        out
+    }
+}
+
+/// true, если строка без потерь переводится в ANSI-кодовую страницу.
+pub(crate) fn ansi_representable(s: &str) -> bool {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    if w.is_empty() {
+        return true;
+    }
+    const WC_NO_BEST_FIT_CHARS: u32 = 0x400;
+    unsafe {
+        let n = WideCharToMultiByte(
+            CP_ACP, 0, w.as_ptr(), w.len() as i32, null_mut(), 0, null(), null_mut(),
+        );
+        if n <= 0 {
+            return false;
+        }
+        let mut out = vec![0u8; n as usize];
+        let mut used: i32 = 0;
+        let r = WideCharToMultiByte(
+            CP_ACP, WC_NO_BEST_FIT_CHARS, w.as_ptr(), w.len() as i32,
+            out.as_mut_ptr(), n, null(), &mut used,
+        );
+        r > 0 && used == 0
+    }
+}
+
+pub(crate) unsafe fn cstr(p: *const u8) -> String {
+    ansi_to_string(CStr::from_ptr(p as *const c_char).to_bytes())
+}
+
+pub(crate) unsafe fn wstr(p: *const u16) -> String {
+    let mut n = 0;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    String::from_utf16_lossy(slice::from_raw_parts(p, n))
+}
+
+pub(crate) unsafe fn opt_cstr(p: *const u8) -> Option<String> {
+    if p.is_null() { None } else { Some(cstr(p)) }
+}
+
+pub(crate) unsafe fn opt_wstr(p: *const u16) -> Option<String> {
+    if p.is_null() { None } else { Some(wstr(p)) }
+}
+
+/// Список ANSI-строк, заканчивающийся двойным нулём (AddList / DeleteList).
+pub(crate) unsafe fn ansi_list(mut p: *const u8) -> Vec<String> {
+    let mut v = Vec::new();
+    if p.is_null() {
+        return v;
+    }
+    while *p != 0 {
+        let item = CStr::from_ptr(p as *const c_char);
+        v.push(ansi_to_string(item.to_bytes()));
+        p = p.add(item.to_bytes().len() + 1);
+    }
+    v
+}
+
+/// Список UTF-16 строк, заканчивающийся двойным нулём.
+pub(crate) unsafe fn wide_list(mut p: *const u16) -> Vec<String> {
+    let mut v = Vec::new();
+    if p.is_null() {
+        return v;
+    }
+    while *p != 0 {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        v.push(String::from_utf16_lossy(slice::from_raw_parts(p, n)));
+        p = p.add(n + 1);
+    }
+    v
+}
+
+pub(crate) unsafe fn copy_ansi(dst: *mut u8, cap: usize, s: &str) {
+    if cap == 0 {
+        return;
+    }
+    let b = string_to_ansi(s);
+    let n = b.len().min(cap - 1);
+    std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);
+    *dst.add(n) = 0;
+}
+
+pub(crate) unsafe fn copy_wide(dst: *mut u16, cap: usize, s: &str) {
+    if cap == 0 {
+        return;
+    }
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let n = w.len().min(cap - 1);
+    std::ptr::copy_nonoverlapping(w.as_ptr(), dst, n);
+    *dst.add(n) = 0;
+}
+
+/// Строка -> NUL-терминированный UTF-16 буфер (для вызовов Win32).
+pub(crate) fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ansi_to_string, string_to_ansi};
+
+    #[test]
+    fn ascii_roundtrip() {
+        assert_eq!(ansi_to_string(b"dir\\file.txt"), "dir\\file.txt");
+        assert_eq!(string_to_ansi("dir\\file.txt"), b"dir\\file.txt");
+    }
+
+    #[test]
+    fn empty_is_empty() {
+        assert_eq!(ansi_to_string(b""), "");
+        assert!(string_to_ansi("").is_empty());
+    }
+}

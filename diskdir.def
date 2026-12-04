@@ -1,0 +1,20 @@
+LIBRARY tc_diskdir_unicode
+EXPORTS
+    OpenArchive
+    OpenArchiveW
+    CloseArchive
+    ReadHeader
+    ReadHeaderEx
+    ReadHeaderExW
+    ProcessFile
+    ProcessFileW
+    SetChangeVolProc
+    SetChangeVolProcW
+    SetProcessDataProc
+    SetProcessDataProcW
+    PackFiles
+    PackFilesW
+    DeleteFiles
+    DeleteFilesW
+    GetPackerCaps
+    ConfigurePacker

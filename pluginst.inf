@@ -1,0 +1,7 @@
+[plugininstall]
+description=Diskdir Unicode 1.0.0 (32+64 bit) - directory list plugin: creates TAB-delimited lists of the selected files and folders which Total Commander can open like an archive.
+type=wcx
+version=1.0.0
+file=tc_diskdir_unicode.wcx
+defaultdir=tc_diskdir_unicode
+defaultextension=lst

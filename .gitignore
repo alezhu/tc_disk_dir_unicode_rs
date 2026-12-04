@@ -1,0 +1,7 @@
+# Сборка
+/target/
+/dist/
+
+# IDE
+/.idea/
+*.iml

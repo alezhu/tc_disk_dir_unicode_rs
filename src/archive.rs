@@ -1,0 +1,383 @@
+//! Логика архива diskdir: хэндл открытого архива, разбор текстового
+//! формата, заполнение заголовков для Total Commander и извлечение файлов.
+//!
+//! Формат (CRLF):
+//!   [необязательная первая строка без TAB: исходный каталог, напр. "C:\"]
+//!   имя<TAB>размер<TAB>год.месяц.день<TAB>часы:минуты.секунды
+//! Имена каталогов заканчиваются на '\'.
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::ptr::{self, addr_of_mut};
+
+use crate::dos_time::{parse_dos_time, set_file_dos_time};
+use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
+use crate::ffi::*;
+
+/// Один разобранный элемент архива.
+pub(crate) struct Entry {
+    pub(crate) file_name: String,
+    pub(crate) is_dir: bool,
+    pub(crate) size: Option<u64>,
+    pub(crate) dos_time: i32,
+}
+
+/// Состояние открытого архива; адрес этой структуры и есть `Handle`.
+pub(crate) struct Archive {
+    name: String,
+    reader: BufReader<File>,
+    utf8: bool,
+    src_dir: String,
+    last_cur_dir: String,
+    cur_file_name: String,
+    cur_is_dir: bool,
+    cur_unp_size: u64,
+    cur_file_time: i32,
+    change_vol: Option<ChangeVolProc>,
+    change_vol_w: Option<ChangeVolProcW>,
+    process_data: Option<ProcessDataProc>,
+    process_data_w: Option<ProcessDataProcW>,
+}
+
+impl Archive {
+    /// Имя архива так, как его передал Total Commander.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn set_change_vol(&mut self, proc_: Option<ChangeVolProc>) {
+        self.change_vol = proc_;
+    }
+
+    pub(crate) fn set_change_vol_w(&mut self, proc_: Option<ChangeVolProcW>) {
+        self.change_vol_w = proc_;
+    }
+
+    pub(crate) fn set_process_data(&mut self, proc_: Option<ProcessDataProc>) {
+        self.process_data = proc_;
+    }
+
+    pub(crate) fn set_process_data_w(&mut self, proc_: Option<ProcessDataProcW>) {
+        self.process_data_w = proc_;
+    }
+
+    fn read_line(&mut self) -> Result<Option<String>, ()> {
+        let mut buf = Vec::new();
+        match self.reader.read_until(b'\n', &mut buf) {
+            Ok(0) => Ok(None),
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
+                    buf.pop();
+                }
+                Ok(Some(if self.utf8 {
+                    String::from_utf8_lossy(&buf).into_owned()
+                } else {
+                    ansi_to_string(&buf)
+                }))
+            }
+            Err(_) => Err(()),
+        }
+    }
+
+    fn next_line(&mut self) -> Result<String, i32> {
+        loop {
+            match self.read_line() {
+                Ok(Some(l)) if l.is_empty() => continue,
+                Ok(Some(l)) => return Ok(l),
+                Ok(None) => return Err(E_END_ARCHIVE),
+                Err(_) => return Err(E_EREAD),
+            }
+        }
+    }
+
+    /// Общая часть ReadHeader / ReadHeaderEx / ReadHeaderExW.
+    pub(crate) fn next_entry(&mut self) -> Result<Entry, i32> {
+        let mut line = self.next_line()?;
+
+        if self.src_dir.is_empty() && !line.contains('\t') {
+            self.src_dir = line;
+            line = self.next_line()?;
+        }
+
+        let mut fields = line.split('\t');
+        let name = fields.next().unwrap_or("");
+        let psize = fields.next();
+        let pdate = fields.next();
+        let ptime = fields.next();
+
+        let is_dir = name.ends_with('\\');
+
+        let full: String = if !name.contains('\\') {
+            format!("{}{}", self.last_cur_dir, name)
+        } else {
+            if is_dir {
+                self.last_cur_dir = name.to_owned();
+            }
+            name.to_owned()
+        };
+
+        // "C:\dir\f" -> "dir\f" (пропускаем ':' и следующий символ)
+        let file_name: String = match full.find(':') {
+            Some(i) => full[i + 1..].chars().skip(1).collect(),
+            None => full.clone(),
+        };
+
+        if self.src_dir.is_empty() {
+            self.src_dir = full.chars().take(3).collect();
+        }
+
+        let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
+        let dos_time = parse_dos_time(pdate, ptime);
+
+        self.cur_file_name = file_name.clone();
+        self.cur_is_dir = is_dir;
+        self.cur_file_time = dos_time;
+        self.cur_unp_size = size.unwrap_or(0);
+
+        Ok(Entry { file_name, is_dir, size, dos_time })
+    }
+
+    /// Спросить у TC новое расположение исходного файла (ANSI или Unicode колбэк).
+    unsafe fn ask_volume(&self, path: &str) -> Option<String> {
+        if let Some(cb) = self.change_vol_w {
+            let mut buf = [0u16; 1024];
+            copy_wide(buf.as_mut_ptr(), buf.len(), path);
+            if cb(buf.as_mut_ptr(), PK_VOL_ASK) == 0 {
+                return None;
+            }
+            Some(wstr(buf.as_ptr()))
+        } else if let Some(cb) = self.change_vol {
+            let mut buf = [0u8; 260];
+            copy_ansi(buf.as_mut_ptr(), buf.len(), path);
+            if cb(buf.as_mut_ptr(), PK_VOL_ASK) == 0 {
+                return None;
+            }
+            Some(cstr(buf.as_ptr()))
+        } else {
+            None
+        }
+    }
+}
+
+/// Получить `Archive` по хэндлу, отданному Total Commander.
+pub(crate) unsafe fn archive_from_handle<'a>(h: Handle) -> Option<&'a mut Archive> {
+    if h == 0 || h == -1 {
+        None
+    } else {
+        Some(&mut *(h as *mut Archive))
+    }
+}
+
+/// Открыть архив и вернуть хэндл (0 при ошибке, код — в `open_result`).
+pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
+    match File::open(&name) {
+        Ok(f) => {
+            let mut reader = BufReader::new(f);
+            let mut utf8 = false;
+            if let Ok(b) = reader.fill_buf() {
+                if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    utf8 = true;
+                    reader.consume(3);
+                }
+            }
+            let ar = Box::new(Archive {
+                name,
+                reader,
+                utf8,
+                src_dir: String::new(),
+                last_cur_dir: String::new(),
+                cur_file_name: String::new(),
+                cur_is_dir: false,
+                cur_unp_size: 0,
+                cur_file_time: -1,
+                change_vol: None,
+                change_vol_w: None,
+                process_data: None,
+                process_data_w: None,
+            });
+            Box::into_raw(ar) as Handle
+        }
+        Err(_) => {
+            *open_result = E_EOPEN;
+            0
+        }
+    }
+}
+
+/// Release-хэндл: освободить состояние архива.
+pub(crate) unsafe fn close(h: Handle) {
+    if h != 0 && h != -1 {
+        drop(Box::from_raw(h as *mut Archive));
+    }
+}
+
+// ------------------------------------------------- заполнение заголовков
+
+fn size_parts(size: Option<u64>) -> (i32, i32) {
+    match size {
+        Some(s) => (s as u32 as i32, (s >> 32) as u32 as i32),
+        None => (-1, -1),
+    }
+}
+
+pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entry) {
+    ptr::write_bytes(data, 0, 1);
+    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, 260, arc_name);
+    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, 260, &e.file_name);
+    if e.is_dir {
+        (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
+    }
+    let sz = e.size.and_then(|s| i32::try_from(s).ok()).unwrap_or(-1);
+    (*data).unp_size = sz;
+    (*data).pack_size = sz;
+    (*data).file_time = e.dos_time;
+}
+
+pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: &Entry) {
+    ptr::write_bytes(data, 0, 1);
+    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, 1024, arc_name);
+    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, 1024, &e.file_name);
+    if e.is_dir {
+        (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
+    }
+    let (lo, hi) = size_parts(e.size);
+    (*data).unp_size = lo;
+    (*data).unp_size_high = hi;
+    (*data).pack_size = lo;
+    (*data).pack_size_high = hi;
+    (*data).file_time = e.dos_time;
+}
+
+pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, e: &Entry) {
+    // Reserved не трогаем: его размер в заголовке TC не зависит от нас.
+    let head = std::mem::offset_of!(HeaderDataExW, reserved);
+    ptr::write_bytes(data as *mut u8, 0, head);
+    copy_wide(addr_of_mut!((*data).arc_name) as *mut u16, 1024, arc_name);
+    copy_wide(addr_of_mut!((*data).file_name) as *mut u16, 1024, &e.file_name);
+    if e.is_dir {
+        (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
+    }
+    let (lo, hi) = size_parts(e.size);
+    (*data).unp_size = lo;
+    (*data).unp_size_high = hi;
+    (*data).pack_size = lo;
+    (*data).pack_size_high = hi;
+    (*data).file_time = e.dos_time;
+}
+
+// ------------------------------------------------------------- извлечение
+
+fn create_valid_outfile(path: &str) -> io::Result<File> {
+    match File::create(path) {
+        Ok(f) => Ok(f),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = Path::new(path).parent() {
+                fs::create_dir_all(parent)?;
+            }
+            File::create(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// ProcessFile / ProcessFileW: извлечь или проверить текущий элемент.
+pub(crate) unsafe fn process_file(
+    ar: &mut Archive,
+    operation: i32,
+    dest_path: Option<String>,
+    dest_name: Option<String>,
+) -> i32 {
+    if operation != PK_EXTRACT && operation != PK_TEST {
+        return 0; // PK_SKIP
+    }
+
+    // Целевой путь
+    let mut trg = String::new();
+    if let Some(dp) = dest_path {
+        trg = dp;
+        if !trg.is_empty() && !trg.ends_with('\\') {
+            trg.push('\\');
+        }
+    }
+    if operation == PK_EXTRACT {
+        match dest_name {
+            Some(n) => trg.push_str(&n),
+            // как в оригинале: добавляется полный относительный путь
+            None => trg.push_str(&ar.cur_file_name),
+        }
+    }
+
+    // Каталоги: просто создаём
+    if ar.cur_is_dir {
+        if operation == PK_EXTRACT && fs::create_dir_all(&trg).is_err() {
+            return E_ECREATE;
+        }
+        return 0;
+    }
+
+    // Исходный файл (при неудаче спрашиваем у пользователя новый путь)
+    let mut src_path = format!("{}{}", ar.src_dir, ar.cur_file_name);
+    let mut src = loop {
+        match File::open(&src_path) {
+            Ok(f) => break f,
+            Err(_) => match ar.ask_volume(&src_path) {
+                None => return E_EOPEN,
+                Some(new_path) => {
+                    src_path = new_path;
+                    if let Some(p) = src_path.find(ar.cur_file_name.as_str()) {
+                        ar.src_dir = src_path[..p].to_owned();
+                    }
+                }
+            },
+        }
+    };
+
+    let mut out = if operation == PK_EXTRACT {
+        match create_valid_outfile(&trg) {
+            Ok(f) => Some(f),
+            Err(_) => return E_ECREATE,
+        }
+    } else {
+        None
+    };
+
+    // имя файла для колбэка прогресса
+    let mut name_a = string_to_ansi(&ar.cur_file_name);
+    name_a.push(0);
+    let mut name_w = wide(&ar.cur_file_name);
+    let show_progress =
+        ar.cur_unp_size > 0 && (ar.process_data_w.is_some() || ar.process_data.is_some());
+
+    let mut buf = vec![0u8; 32768];
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return E_EREAD,
+        };
+        if n == 0 {
+            break;
+        }
+        if let Some(o) = out.as_mut() {
+            if o.write_all(&buf[..n]).is_err() {
+                return E_EWRITE;
+            }
+        }
+        if show_progress {
+            let go = if let Some(cb) = ar.process_data_w {
+                cb(name_w.as_mut_ptr(), n as i32)
+            } else {
+                (ar.process_data.unwrap())(name_a.as_mut_ptr(), n as i32)
+            };
+            if go == 0 {
+                return 0; // прервано пользователем (как UnRAR.DLL — без ошибки)
+            }
+        }
+    }
+
+    if let Some(o) = out.as_ref() {
+        set_file_dos_time(o, ar.cur_file_time);
+    }
+    0
+}
