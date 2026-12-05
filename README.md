@@ -23,11 +23,35 @@ both 32-bit and 64-bit Total Commander.
 - Open the same list in Word, Excel or another editor (it is TAB-delimited) and
   print it as a catalog.
 
+## Two build variants
+
+The plugin is provided in two variants, differing in how the C runtime (CRT) is linked:
+
+| Variant | Archive name | CRT linking | Size | Dependencies | Use when |
+|---------|--------------|-------------|------|--------------|----------|
+| **Static** | `tc_diskdir_unicode_<version>_static.zip` | Statically linked (`+crt-static`) | Larger (~200 KB per DLL) | **None** — fully self-contained | You want a drop-in DLL that works on any Windows without extra installers |
+| **Dynamic** | `tc_diskdir_unicode_<version>_dynamic.zip` | Dynamically linked (`-crt-static`) | Smaller (~50 KB per DLL) | Requires **Visual C++ Redistributable** | You prefer minimal size and the target machines already have the VC++ runtime |
+
+Both archives contain the same four files:
+- `tc_diskdir_unicode.wcx` — 32-bit plugin
+- `tc_diskdir_unicode.wcx64` — 64-bit plugin
+- `readme.txt` — this file
+- `pluginst.inf` — auto-install descriptor
+
+### Visual C++ Redistributable (for the dynamic variant)
+
+If you use the **dynamic** variant, the target machine must have the Microsoft Visual C++ Redistributable installed. Most modern Windows systems already have it, but if the plugin fails to load with an error like "VCRUNTIME140.dll not found", install the latest redistributable:
+
+- **Official download:** <https://aka.ms/vs/17/release/vc_redist.x64.exe> (64-bit) and <https://aka.ms/vs/17/release/vc_redist.x86.exe> (32-bit)
+- Or install the **Visual C++ Redistributable 2015-2022** from the [Microsoft Learn page](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+
+The static variant has no such dependency.
+
 ## Installation
 
 ### Automatic (Total Commander 6.5 and later)
 
-1. Download `tc_diskdir_unicode_<version>.zip` from the Releases page.
+1. Download the desired variant (`_static.zip` or `_dynamic.zip`) from the Releases page.
 2. Open the zip inside Total Commander and press Enter on `pluginst.inf`.
 3. Follow the prompts. Total Commander installs the 32-bit or the 64-bit
    version, whichever matches the Total Commander you are running.
@@ -76,9 +100,28 @@ that disk is available.
 You need Rust with the MSVC toolchain. Then:
 
 ```powershell
-.\build.ps1      # build both versions
-.\publish.ps1    # build the installation zip in dist\
+# Build both static and dynamic CRT versions (default)
+.\build.ps1
+
+# Or build only one variant:
+.\build.ps1 -StaticOnly   # only static CRT
+.\build.ps1 -DynamicOnly  # only dynamic CRT
+
+# Create installation zip archives in dist\
+.\publish.ps1
+
+# Or create only one variant:
+.\publish.ps1 -StaticOnly
+.\publish.ps1 -DynamicOnly
 ```
+
+Build outputs go to:
+- `target\static\<triple>\release\tc_diskdir_unicode.dll` — static CRT
+- `target\dynamic\<triple>\release\tc_diskdir_unicode.dll` — dynamic CRT
+
+Installation zips go to `dist\`:
+- `tc_diskdir_unicode_<version>_static.zip`
+- `tc_diskdir_unicode_<version>_dynamic.zip`
 
 ## Credits
 

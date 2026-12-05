@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Two build variants: static CRT (self-contained, no dependencies) and dynamic CRT (smaller size, requires Visual C++ Redistributable)
+- Separate installation zip archives for each variant: `*_static.zip` and `*_dynamic.zip`
+- GitHub Actions workflow to build and release both variants on tag push
+- Build scripts (`build.ps1`, `publish.ps1`) support `-StaticOnly` and `-DynamicOnly` switches
+
 ## [1.0.0] - 2026-12-04
 
 ### Added

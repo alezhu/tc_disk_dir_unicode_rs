@@ -23,13 +23,37 @@ Commander на Rust. Создаёт текстовые списки (катал�
   представимые в ANSI, список пишется в UTF-8 с BOM.
 - Сборка под `i686-pc-windows-msvc` (`.wcx`) и `x86_64-pc-windows-msvc`
   (`.wcx64`).
-- Готовый установочный архив с `pluginst.inf` для автоустановки.
+- Готовые установочные архивы с `pluginst.inf` для автоустановки.
+
+## Два варианта сборки
+
+Плагин поставляется в двух вариантах, отличающихся способом линковки C runtime (CRT):
+
+| Вариант | Имя архива | Линковка CRT | Размер | Зависимости | Когда использовать |
+|---------|------------|--------------|--------|-------------|-------------------|
+| **Static** (статический) | `tc_diskdir_unicode_<версия>_static.zip` | Статическая (`+crt-static`) | Больше (~200 KB на DLL) | **Нет** — полностью самодостаточный | Нужен готовый DLL, который работает на любом Windows без доп. установок |
+| **Dynamic** (динамический) | `tc_diskdir_unicode_<версия>_dynamic.zip` | Динамическая (`-crt-static`) | Меньше (~50 KB на DLL) | Требует **Visual C++ Redistributable** | Важен минимальный размер, а на целевых машинах уже стоит VC++ runtime |
+
+Оба архива содержат одни и те же четыре файла:
+- `tc_diskdir_unicode.wcx` — 32-битный плагин
+- `tc_diskdir_unicode.wcx64` — 64-битный плагин
+- `readme.txt` — этот файл
+- `pluginst.inf` — дескриптор автоустановки
+
+### Visual C++ Redistributable (для динамического варианта)
+
+Если вы используете **динамический** вариант, на целевой машине должен быть установлен Microsoft Visual C++ Redistributable. На большинстве современных Windows он уже есть, но если плагин не загружается с ошибкой вроде "VCRUNTIME140.dll not found", установите последний redistributable:
+
+- **Официальная загрузка:** <https://aka.ms/vs/17/release/vc_redist.x64.exe> (64-bit) и <https://aka.ms/vs/17/release/vc_redist.x86.exe> (32-bit)
+- Или установите **Visual C++ Redistributable 2015-2022** со страницы [Microsoft Learn](https://learn.microsoft.com/ru-ru/cpp/windows/latest-supported-vc-redist).
+
+Статический вариант не требует никаких зависимостей.
 
 ## Установка
 
 ### Из zip-архива (Total Commander 6.5 и новее)
 
-1. Скачайте `tc_diskdir_unicode_<версия>.zip` из раздела Releases.
+1. Скачайте нужный вариант (`_static.zip` или `_dynamic.zip`) из раздела Releases.
 2. Откройте архив в Total Commander и нажмите Enter на `pluginst.inf`.
 3. Total Commander сам поставит 32- или 64-битную версию, подходящую ему.
 
@@ -75,28 +99,42 @@ rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc
 ### Обычная сборка
 
 ```powershell
-.\build.ps1          # release, можно -DebugBuild
+# Собрать оба варианта CRT (по умолчанию)
+.\build.ps1
+
+# Или собрать только один вариант:
+.\build.ps1 -StaticOnly   # только статический CRT
+.\build.ps1 -DynamicOnly  # только динамический CRT
 ```
 
-Результат — обычные библиотеки Cargo:
-
+Результаты сборки:
 ```
-target\i686-pc-windows-msvc\release\tc_diskdir_unicode.dll
-target\x86_64-pc-windows-msvc\release\tc_diskdir_unicode.dll
+target\static\i686-pc-windows-msvc\release\tc_diskdir_unicode.dll
+target\static\x86_64-pc-windows-msvc\release\tc_diskdir_unicode.dll
+target\dynamic\i686-pc-windows-msvc\release\tc_diskdir_unicode.dll
+target\dynamic\x86_64-pc-windows-msvc\release\tc_diskdir_unicode.dll
 ```
 
 Cargo всегда называет `cdylib` файлом `.dll`; расширение `.wcx` / `.wcx64`
 появляется на этапе публикации.
 
-### Сборка установочного архива
+### Сборка установочных архивов
 
 ```powershell
+# Собрать оба архива (по умолчанию)
 .\publish.ps1
+
+# Или собрать только один вариант:
+.\publish.ps1 -StaticOnly
+.\publish.ps1 -DynamicOnly
 ```
 
 Скрипт делает релизную сборку, проверяет разрядность PE-файлов и собирает
-`dist\tc_diskdir_unicode_<версия>.zip`:
+в `dist\`:
+- `tc_diskdir_unicode_<версия>_static.zip`
+- `tc_diskdir_unicode_<версия>_dynamic.zip`
 
+Каждый архив содержит:
 ```
 pluginst.inf
 readme.txt
@@ -117,6 +155,8 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
+GitHub Actions собирает оба варианта и прикрепляет оба zip-архива к релизу.
+
 ## Структура проекта
 
 ```
@@ -128,8 +168,8 @@ src\dos_time.rs  — DOS-время <-> SYSTEMTIME/FILETIME
 src\encoding.rs  — ANSI/UTF-16/UTF-8 и C-строки
 build.rs         — подключение diskdir.def для 32-битной stdcall-сборки
 diskdir.def      — экспорт «голых» имён вместо _Name@N (x86)
-build.ps1        — сборка обеих разрядностей
-publish.ps1      — установочный zip в dist
+build.ps1        — сборка обеих разрядностей и обоих вариантов CRT
+publish.ps1      — установочные zip в dist
 .github\workflows\release.yml — релиз по тегу
 ```
 
