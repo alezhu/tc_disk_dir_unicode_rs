@@ -774,7 +774,9 @@ pub(crate) unsafe fn process_file(
 
     if result == 0 && !cancelled && operation == PK_EXTRACT {
         // Set time on temp file
-        let _ = set_file_dos_time_by_path(&tmp_path, ar.cur.dos_time);
+        if let Err(e) = set_file_dos_time_by_path(&tmp_path, ar.cur.dos_time) {
+            log_warn!("process_file: failed to set file time on {}: {}", tmp_path, e);
+        }
         // Atomic replace (on Windows rename is atomic for same-volume replacement)
         if let Err(e) = fs::rename(&tmp_path, &trg) {
             log_err!("process_file: failed to rename temp file to target: {}", e);

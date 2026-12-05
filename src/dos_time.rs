@@ -4,6 +4,7 @@
 //! Total Commander expects DOS time as `(date << 16) | time`,
 //! while filesystem needs `SYSTEMTIME`/`FILETIME`.
 
+use std::io;
 use std::ptr::null;
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
@@ -61,7 +62,7 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
 }
 
 /// FILETIME (100-ns since 1601 UTC) -> local SYSTEMTIME.
-pub(crate) fn local_systemtime_from_filetime(t: u64) -> SYSTEMTIME {
+pub(crate) fn local_systemtime_from_filetime(t: u64) -> io::Result<SYSTEMTIME> {
     let ft = FILETIME {
         dwLowDateTime: t as u32,
         dwHighDateTime: (t >> 32) as u32,
@@ -69,14 +70,24 @@ pub(crate) fn local_systemtime_from_filetime(t: u64) -> SYSTEMTIME {
     unsafe {
         let mut local: FILETIME = std::mem::zeroed();
         let mut st: SYSTEMTIME = std::mem::zeroed();
-        FileTimeToLocalFileTime(&ft, &mut local);
-        FileTimeToSystemTime(&local, &mut st);
-        st
+        if FileTimeToLocalFileTime(&ft, &mut local) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FileTimeToLocalFileTime failed",
+            ));
+        }
+        if FileTimeToSystemTime(&local, &mut st) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "FileTimeToSystemTime failed",
+            ));
+        }
+        Ok(st)
     }
 }
 
 /// Set file time from DOS format by path (file must be closed).
-pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> std::io::Result<()> {
+pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> io::Result<()> {
     if dos == -1 {
         return Ok(());
     }
@@ -96,23 +107,32 @@ pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> std::io::Result
         };
         let mut local: FILETIME = std::mem::zeroed();
         let mut utc: FILETIME = std::mem::zeroed();
-        if SystemTimeToFileTime(&st, &mut local) != 0
-            && LocalFileTimeToFileTime(&local, &mut utc) != 0
-        {
-            use std::fs::OpenOptions;
-            use std::os::windows::io::AsRawHandle;
-            let f = OpenOptions::new().write(true).open(path)?;
-            SetFileTime(f.as_raw_handle(), null(), null(), &utc);
+        if SystemTimeToFileTime(&st, &mut local) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SystemTimeToFileTime failed",
+            ));
+        }
+        if LocalFileTimeToFileTime(&local, &mut utc) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "LocalFileTimeToFileTime failed",
+            ));
+        }
+        use std::fs::OpenOptions;
+        use std::os::windows::io::AsRawHandle;
+        let f = OpenOptions::new().write(true).open(path)?;
+        if SetFileTime(f.as_raw_handle(), null(), null(), &utc) == 0 {
+            return Err(io::Error::last_os_error());
         }
     }
     Ok(())
 }
 
-
-
 #[cfg(test)]
 mod tests {
-    use super::{pack_dos_time, parse_dos_time};
+    use super::{local_systemtime_from_filetime, pack_dos_time, parse_dos_time, set_file_dos_time_by_path};
+    use std::os::windows::fs::MetadataExt;
 
     #[test]
     fn pack_and_parse_roundtrip() {
@@ -192,5 +212,37 @@ mod tests {
         assert_eq!(parse_dos_time(Some("2026.01.01"), Some("12:00.60")), -1);
         assert_eq!(parse_dos_time(Some("2026.01.01"), Some("12:00.99")), -1);
         assert_eq!(pack_dos_time(2026, 1, 1, 12, 0, 60), -1);
+    }
+
+    #[test]
+    fn set_file_time_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("time.txt");
+        std::fs::write(&path, b"x").unwrap();
+
+        let dos = pack_dos_time(2024, 5, 6, 7, 8, 10);
+        set_file_dos_time_by_path(path.to_str().unwrap(), dos).unwrap();
+
+        let md = std::fs::metadata(&path).unwrap();
+        let st = local_systemtime_from_filetime(md.last_write_time()).unwrap();
+        assert_eq!(
+            (st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond),
+            (2024, 5, 6, 7, 8, 10)
+        );
+    }
+
+    #[test]
+    fn set_file_time_on_missing_path_reports_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.txt");
+        let dos = pack_dos_time(2024, 5, 6, 7, 8, 10);
+        assert!(set_file_dos_time_by_path(path.to_str().unwrap(), dos).is_err());
+    }
+
+    #[test]
+    fn unknown_dos_time_is_a_no_op() {
+        // -1 means "unknown time": nothing to set, and no error even for a
+        // path that does not exist.
+        assert!(set_file_dos_time_by_path("does-not-exist.txt", -1).is_ok());
     }
 }

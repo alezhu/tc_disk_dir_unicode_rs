@@ -14,6 +14,7 @@ use crate::ffi::{
     E_NOT_SUPPORTED,
 };
 use crate::{log_debug, log_err, log_warn};
+use windows_sys::Win32::Foundation::SYSTEMTIME;
 
 /// Escape special characters in filename for diskdir format.
 /// Backslash is NOT escaped (it's the path separator, not allowed in filenames).
@@ -126,7 +127,27 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         let rel_escaped = escape_filename(&rel);
 
         // время модификации -> локальное
-        let st = local_systemtime_from_filetime(md.last_write_time());
+        let st = match local_systemtime_from_filetime(md.last_write_time()) {
+            Ok(st) => st,
+            Err(e) => {
+                log_warn!(
+                    "pack_files: failed to convert modification time for {}: {}; using 1980-01-01",
+                    full,
+                    e
+                );
+                // Fallback to the earliest date representable in DOS time.
+                SYSTEMTIME {
+                    wYear: 1980,
+                    wMonth: 1,
+                    wDayOfWeek: 0,
+                    wDay: 1,
+                    wHour: 0,
+                    wMinute: 0,
+                    wSecond: 0,
+                    wMilliseconds: 0,
+                }
+            }
+        };
 
         lines.push(format!(
             "{}\t{}\t{}.{}.{}\t{}:{}.{}",
