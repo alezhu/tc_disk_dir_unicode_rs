@@ -146,6 +146,7 @@ pub unsafe extern "system" fn PackFiles(
     _flags: i32,
 ) -> i32 {
     ffi_catch!({
+        init();
         if packed_file.is_null() {
             log_debug!("PackFiles: null packed_file pointer");
             return E_BAD_DATA;
@@ -252,6 +253,7 @@ pub unsafe extern "system" fn PackFilesW(
     _flags: i32,
 ) -> i32 {
     ffi_catch!({
+        init();
         if packed_file.is_null() {
             log_debug!("PackFilesW: null packed_file pointer");
             return E_BAD_DATA;

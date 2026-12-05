@@ -30,6 +30,9 @@ static LOGGER: LazyLock<Mutex<Option<Logger>>> = LazyLock::new(|| Mutex::new(Non
 /// Whether logging was enabled at init time.
 static LOGGING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether init() has already run (idempotency guard).
+static INIT_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Check if logging is enabled (cheap, no mutex).
 pub(crate) fn enabled() -> bool {
     LOGGING_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
@@ -41,8 +44,13 @@ struct Logger {
 }
 
 /// Initialize the logger if `DISKDIR_LOG` env var is set.
-/// Call this once at plugin load (e.g., in `OpenArchive`/`OpenArchiveW`).
+/// Idempotent: safe to call multiple times (only first call initializes).
 pub(crate) fn init() {
+    // Fast path: already initialized
+    if INIT_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+
     let enabled = env::var("DISKDIR_LOG")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
@@ -50,6 +58,8 @@ pub(crate) fn init() {
     LOGGING_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 
     if !enabled {
+        // Mark as done even when disabled to avoid re-checking env var
+        INIT_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
         return;
     }
 
@@ -62,7 +72,7 @@ pub(crate) fn init() {
         Ok(file) => {
             let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
             *logger = Some(Logger { file });
-            // Write session start marker
+            // Write session start marker (only once)
             if let Some(l) = logger.as_mut() {
                 let _ = writeln!(l.file, "=== Diskdir plugin session started at {} ===", timestamp());
                 let _ = l.file.flush();
@@ -72,6 +82,19 @@ pub(crate) fn init() {
             // Silently fail — logging is best-effort
             eprintln!("diskdir: failed to open log file {}: {}", log_path.display(), e);
         }
+    }
+
+    INIT_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reset logger state for testing.
+/// Only available in test builds.
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    INIT_DONE.store(false, std::sync::atomic::Ordering::Relaxed);
+    LOGGING_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut logger) = LOGGER.lock() {
+        *logger = None;
     }
 }
 

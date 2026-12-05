@@ -36,7 +36,7 @@ mod pack;
 #[cfg(test)]
 mod integration_tests {
     use crate::archive::{open, close};
-    use crate::logging::init;
+    use crate::logging::{init, reset_for_test};
     use crate::pack::pack_files;
     use serial_test::serial;
     use std::fs;
@@ -88,6 +88,8 @@ mod integration_tests {
     #[test]
     #[serial]
     fn test_open_with_logging() {
+        // Reset logger for clean test state
+        reset_for_test();
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
         clear_log();
@@ -127,6 +129,8 @@ mod integration_tests {
     #[test]
     #[serial]
     fn test_pack_with_logging() {
+        // Reset logger for clean test state
+        reset_for_test();
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
         clear_log();
@@ -215,6 +219,8 @@ mod integration_tests {
     #[test]
     #[serial]
     fn test_error_logging() {
+        // Reset logger for clean test state
+        reset_for_test();
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
         clear_log();
@@ -251,6 +257,8 @@ mod integration_tests {
     #[test]
     #[serial]
     fn test_encoding_logging() {
+        // Reset logger for clean test state
+        reset_for_test();
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
         clear_log();
