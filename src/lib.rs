@@ -204,6 +204,29 @@ mod integration_tests {
 
     #[test]
     #[serial]
+    fn test_pack_empty_items_returns_no_files() {
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let packed_file = temp_dir.path().join("empty.txt");
+        let src = format!("{}\\", temp_dir.path().join("src").to_string_lossy());
+
+        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &[]);
+
+        assert_eq!(
+            result,
+            crate::ffi::E_NO_FILES,
+            "empty item list must return E_NO_FILES"
+        );
+        assert!(
+            !packed_file.exists(),
+            "archive must not be created when there are no items"
+        );
+    }
+
+    #[test]
+    #[serial]
     fn test_no_logging_without_env_var() {
         // Ensure logging is disabled
         std::env::remove_var("DISKDIR_LOG");

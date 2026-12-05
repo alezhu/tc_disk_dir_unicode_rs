@@ -10,7 +10,8 @@ use crate::constants::UTF8_BOM;
 use crate::dos_time::local_systemtime_from_filetime;
 use crate::encoding::{ansi_representable, string_to_ansi, wide};
 use crate::ffi::{
-    ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NOT_SUPPORTED,
+    ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES,
+    E_NOT_SUPPORTED,
 };
 use crate::{log_debug, log_err, log_warn};
 
@@ -70,6 +71,10 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     if Path::new(packed).exists() {
         log_warn!("pack_files: archive already exists: {}", packed);
         return E_NOT_SUPPORTED;
+    }
+    if items.is_empty() {
+        log_warn!("pack_files: no items to pack");
+        return E_NO_FILES;
     }
     let file = match File::create(packed) {
         Ok(f) => f,
