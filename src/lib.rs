@@ -17,7 +17,8 @@
 //! - `pack`     — packing directory into archive;
 //! - `dos_time` — DOS time <-> SYSTEMTIME/FILETIME;
 //! - `encoding` — ANSI/UTF-16/UTF-8 and C-strings;
-//! - `logging`  — optional diagnostic logging (controlled by `DISKDIR_LOG`).
+//! - `logging`  — optional diagnostic logging (controlled by `DISKDIR_LOG`);
+//! - `temp_file` — unique temporary files next to their final destination.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
@@ -35,6 +36,7 @@ mod exports;
 mod ffi;
 mod logging;
 mod pack;
+mod temp_file;
 
 #[cfg(test)]
 mod integration_tests {
