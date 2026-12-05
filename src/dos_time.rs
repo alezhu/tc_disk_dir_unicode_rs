@@ -13,8 +13,14 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
 
 /// DOS time: (date << 16) | time.
+/// Returns -1 if any component is out of valid DOS time range.
 pub(crate) fn pack_dos_time(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16) -> i32 {
-    let date = ((y.wrapping_sub(1980) as u32) << 9) | ((mo as u32) << 5) | d as u32;
+    // DOS date: 7 bits year (1980-2107), 4 bits month (1-12), 5 bits day (1-31)
+    // DOS time: 5 bits hour (0-23), 6 bits minute (0-59), 5 bits second/2 (0-29, representing 0-58)
+    if y < 1980 || y > 2107 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59 {
+        return -1;
+    }
+    let date = ((y - 1980) as u32) << 9 | ((mo as u32) << 5) | d as u32;
     let time = ((h as u32) << 11) | ((mi as u32) << 5) | (s as u32 >> 1);
     ((date << 16) | time) as i32
 }
@@ -31,7 +37,11 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
         y += if y < 80 { 2000 } else { 1900 };
     }
     // DOS time format only supports years 1980-2107 (stored as 0-127)
-    if y < 1980 {
+    if y < 1980 || y > 2107 {
+        return -1;
+    }
+    // Validate month (1-12), day (1-31)
+    if mo < 1 || mo > 12 || d < 1 || d > 31 {
         return -1;
     }
     let (mut h, mut mi, mut s) = (0u16, 0u16, 0u16);
@@ -42,6 +52,10 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
             mi = ms.trim().parse().unwrap_or(0);
             s = ss.trim().parse().unwrap_or(0);
         }
+    }
+    // Validate time components: hours (0-23), minutes (0-59), seconds (0-59)
+    if h > 23 || mi > 59 || s > 59 {
+        return -1;
     }
     pack_dos_time(y, mo, d, h, mi, s)
 }
@@ -133,5 +147,50 @@ mod tests {
         // DOS format cannot represent dates before 1980
         assert_eq!(parse_dos_time(Some("1979.12.31"), Some("23:59.59")), -1);
         assert_eq!(parse_dos_time(Some("1900.01.01"), None), -1);
+    }
+
+    #[test]
+    fn year_after_2107_returns_unknown() {
+        // DOS format cannot represent dates after 2107 (7-bit year field)
+        assert_eq!(parse_dos_time(Some("2108.01.01"), Some("0:0.0")), -1);
+        assert_eq!(parse_dos_time(Some("2200.12.31"), None), -1);
+        assert_eq!(pack_dos_time(2108, 1, 1, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn invalid_month_returns_unknown() {
+        assert_eq!(parse_dos_time(Some("2026.00.01"), None), -1);
+        assert_eq!(parse_dos_time(Some("2026.13.01"), None), -1);
+        assert_eq!(pack_dos_time(2026, 0, 1, 0, 0, 0), -1);
+        assert_eq!(pack_dos_time(2026, 13, 1, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn invalid_day_returns_unknown() {
+        assert_eq!(parse_dos_time(Some("2026.01.00"), None), -1);
+        assert_eq!(parse_dos_time(Some("2026.01.32"), None), -1);
+        assert_eq!(pack_dos_time(2026, 1, 0, 0, 0, 0), -1);
+        assert_eq!(pack_dos_time(2026, 1, 32, 0, 0, 0), -1);
+    }
+
+    #[test]
+    fn invalid_hours_returns_unknown() {
+        assert_eq!(parse_dos_time(Some("2026.01.01"), Some("24:00.00")), -1);
+        assert_eq!(parse_dos_time(Some("2026.01.01"), Some("25:00.00")), -1);
+        assert_eq!(pack_dos_time(2026, 1, 1, 24, 0, 0), -1);
+    }
+
+    #[test]
+    fn invalid_minutes_returns_unknown() {
+        assert_eq!(parse_dos_time(Some("2026.01.01"), Some("12:60.00")), -1);
+        assert_eq!(parse_dos_time(Some("2026.01.01"), Some("12:99.00")), -1);
+        assert_eq!(pack_dos_time(2026, 1, 1, 12, 60, 0), -1);
+    }
+
+    #[test]
+    fn invalid_seconds_returns_unknown() {
+        assert_eq!(parse_dos_time(Some("2026.01.01"), Some("12:00.60")), -1);
+        assert_eq!(parse_dos_time(Some("2026.01.01"), Some("12:00.99")), -1);
+        assert_eq!(pack_dos_time(2026, 1, 1, 12, 0, 60), -1);
     }
 }
