@@ -6,7 +6,7 @@ use std::ffi::{c_char, CStr};
 use std::ptr::{null, null_mut};
 use std::slice;
 
-use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_ACP};
+use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_ACP, MB_ERR_INVALID_CHARS};
 
 /// ANSI bytes -> string (via system code page).
 pub(crate) fn ansi_to_string(b: &[u8]) -> String {
@@ -137,12 +137,41 @@ pub(crate) unsafe fn wide_list(mut p: *const u16) -> Vec<String> {
     v
 }
 
+/// Find the length of the last complete multi-byte character in an ANSI buffer.
+/// Returns the index up to which the buffer contains complete characters.
+fn last_complete_ansi_char(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    // Use MultiByteToWideChar to validate: it fails on incomplete sequences.
+    // Binary search the last valid prefix.
+    let mut lo = 0;
+    let mut hi = bytes.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        unsafe {
+            let n = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), mid as i32, null_mut(), 0);
+            if n > 0 {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+    }
+    lo
+}
+
 pub(crate) unsafe fn copy_ansi(dst: *mut u8, cap: usize, s: &str) {
     if cap == 0 {
         return;
     }
     let b = string_to_ansi(s);
-    let n = b.len().min(cap - 1);
+    let n = if b.len() < cap {
+        b.len()
+    } else {
+        // Truncate at character boundary
+        last_complete_ansi_char(&b[..cap - 1])
+    };
     std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);
     *dst.add(n) = 0;
 }
