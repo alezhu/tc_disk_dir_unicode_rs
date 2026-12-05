@@ -584,6 +584,7 @@ pub(crate) unsafe fn process_file(
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut result = 0i32;
     let mut total_read = 0u64;
+    let mut cancelled = false;
     loop {
         let n = match src.read(&mut buf) {
             Ok(n) => n,
@@ -613,7 +614,8 @@ pub(crate) unsafe fn process_file(
             };
             if go == 0 {
                 log_debug!("process_file: user cancelled via progress callback");
-                result = 0; // cancelled by user (like UnRAR.DLL — no error)
+                cancelled = true;
+                result = E_EABORTED;
                 break;
             }
         }
@@ -623,7 +625,7 @@ pub(crate) unsafe fn process_file(
     // Drop out before filesystem ops (file gets closed)
     drop(out);
 
-    if result == 0 && operation == PK_EXTRACT {
+    if result == 0 && !cancelled && operation == PK_EXTRACT {
         // Set time on temp file
         let _ = set_file_dos_time_by_path(&tmp_path, ar.cur.dos_time);
         // Atomic replace (on Windows rename is atomic for same-volume replacement)
