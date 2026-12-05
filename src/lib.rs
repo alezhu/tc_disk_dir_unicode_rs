@@ -296,3 +296,29 @@ mod integration_tests {
             "Log missing ANSI representation warning");
     }
 }
+
+#[cfg(test)]
+mod escape_roundtrip_tests {
+    use crate::pack::escape_filename;
+    use crate::archive::unescape_filename;
+
+    #[test]
+    fn test_escape_unescape_roundtrip() {
+        let test_cases = [
+            "simple.txt",
+            "name\twith\ttabs",
+            r"name\with\backslashes",      // path with backslashes - preserved
+            "name\nwith\nnewlines",
+            "name\rwith\rcarriage",
+            "a\t\n\r\\b",                  // mixed special chars + backslash (regular string: \\b = \b)
+            "",
+            "no-special-chars",
+            r"C:\Users\Name\Documents\file.txt",  // normal Windows path
+        ];
+        for input in test_cases {
+            let escaped = escape_filename(input);
+            let roundtrip = unescape_filename(&escaped);
+            assert_eq!(roundtrip, input, "Roundtrip failed for: {:?} (escaped: {:?})", input, escaped);
+        }
+    }
+}

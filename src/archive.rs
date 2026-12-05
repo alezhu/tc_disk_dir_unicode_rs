@@ -94,17 +94,29 @@ fn find_unc_root_end(path: &str) -> &str {
 }
 
 /// Unescape filename from diskdir format.
-/// \t -> TAB (TAB is the field separator)
-fn unescape_filename(name: &str) -> String {
+/// Escape sequences use DOUBLE backslash prefix:
+///   \\t -> TAB
+///   \\n -> LF
+///   \\r -> CR
+///   \\\\ -> \ (for robustness)
+/// Single backslash followed by anything else is a literal backslash (path separator).
+pub(crate) fn unescape_filename(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut chars = name.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\\' {
-            if let Some('t') = chars.peek() {
-                chars.next();
-                out.push('\t');
-            } else {
-                out.push('\\');
+            match chars.peek() {
+                Some('\\') => {
+                    chars.next(); // consume second backslash
+                    match chars.peek() {
+                        Some('t') => { chars.next(); out.push('\t'); }
+                        Some('n') => { chars.next(); out.push('\n'); }
+                        Some('r') => { chars.next(); out.push('\r'); }
+                        Some('\\') => { chars.next(); out.push('\\'); }
+                        _ => out.push('\\'), // \\x -> \x
+                    }
+                }
+                _ => out.push('\\'), // \x -> \x (path separator)
             }
         } else {
             out.push(ch);
@@ -708,4 +720,70 @@ pub(crate) unsafe fn process_file(
 
     log_debug!("process_file: result={}", result);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unescape_filename;
+
+    #[test]
+    fn test_unescape_filename_tab() {
+        // \\t -> TAB
+        assert_eq!(unescape_filename(r"name\\twith\\ttabs"), "name\twith\ttabs");
+    }
+
+    #[test]
+    fn test_unescape_filename_backslash_preserved() {
+        // Single backslash is preserved (path separator)
+        assert_eq!(unescape_filename(r"name\with\backslashes"), r"name\with\backslashes");
+    }
+
+    #[test]
+    fn test_unescape_filename_literal_backslash_t() {
+        // \\t -> TAB (double backslash escape)
+        // \t -> \t (single backslash = path separator + t)
+        // Input: name\\twith\t = name, \\, t, w, i, t, h, \, t
+        // Output: name + TAB + with + \ + t
+        assert_eq!(unescape_filename(r"name\\twith\t"), "name\twith\\t");
+    }
+
+    #[test]
+    fn test_unescape_filename_newline() {
+        // \\n -> LF
+        assert_eq!(unescape_filename(r"name\\nwith\\nnewlines"), "name\nwith\nnewlines");
+    }
+
+    #[test]
+    fn test_unescape_filename_carriage_return() {
+        // \\r -> CR
+        assert_eq!(unescape_filename(r"name\\rwith\\rcarriage"), "name\rwith\rcarriage");
+    }
+
+    #[test]
+    fn test_unescape_filename_mixed() {
+        // \\t -> TAB, \\n -> LF, \\r -> CR, \ -> \
+        // Input: a\\t\\n\\r\b = a, \\, t, \\, n, \\, r, \, b
+        // Output: a + TAB + LF + CR + \ + b
+        assert_eq!(
+            unescape_filename(r"a\\t\\n\\r\b"),
+            "a\t\n\r\\b"
+        );
+    }
+
+    #[test]
+    fn test_unescape_filename_empty() {
+        assert_eq!(unescape_filename(""), "");
+    }
+
+    #[test]
+    fn test_unescape_filename_no_special_chars() {
+        assert_eq!(unescape_filename("normal_filename.txt"), "normal_filename.txt");
+    }
+
+    #[test]
+    fn test_unescape_filename_unknown_escape_passes_through() {
+        // Unknown escape sequences like \x should pass through as literal backslash + x
+        assert_eq!(unescape_filename(r"test\x"), r"test\x");
+        assert_eq!(unescape_filename(r"test\y"), r"test\y");
+    }
 }

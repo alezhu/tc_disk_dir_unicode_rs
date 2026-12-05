@@ -14,15 +14,18 @@ use crate::ffi::{
 };
 use crate::{log_debug, log_err, log_warn};
 
-/// Escape TAB in filename for diskdir format.
-/// TAB -> \t (TAB is the field separator)
-fn escape_filename(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 2);
+/// Escape special characters in filename for diskdir format.
+/// Backslash is NOT escaped (it's the path separator, not allowed in filenames).
+/// TAB, LF, CR are escaped with DOUBLE backslash prefix to avoid ambiguity
+/// with path separators: TAB -> \\t, LF -> \\n, CR -> \\r
+pub(crate) fn escape_filename(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
     for ch in name.chars() {
-        if ch == '\t' {
-            out.push_str("\\t");
-        } else {
-            out.push(ch);
+        match ch {
+            '\t' => out.push_str("\\\\t"),
+            '\n' => out.push_str("\\\\n"),
+            '\r' => out.push_str("\\\\r"),
+            _ => out.push(ch),
         }
     }
     out
@@ -163,5 +166,59 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     } else {
         log_debug!("pack_files: success");
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_filename;
+
+    #[test]
+    fn test_escape_filename_tab() {
+        // TAB -> \\t (double backslash)
+        assert_eq!(escape_filename("name\twith\ttabs"), r"name\\twith\\ttabs");
+    }
+
+    #[test]
+    fn test_escape_filename_backslash_not_escaped() {
+        // Backslash is NOT escaped (Windows path separator)
+        assert_eq!(escape_filename(r"name\with\backslashes"), r"name\with\backslashes");
+    }
+
+    #[test]
+    fn test_escape_filename_literal_backslash_t_preserved() {
+        // Literal \t (backslash + t) stays as \t since \ is not escaped
+        assert_eq!(escape_filename(r"name\twith\t"), r"name\twith\t");
+    }
+
+    #[test]
+    fn test_escape_filename_newline() {
+        // LF -> \\n
+        assert_eq!(escape_filename("name\nwith\nnewlines"), r"name\\nwith\\nnewlines");
+    }
+
+    #[test]
+    fn test_escape_filename_carriage_return() {
+        // CR -> \\r
+        assert_eq!(escape_filename("name\rwith\rcarriage"), r"name\\rwith\\rcarriage");
+    }
+
+    #[test]
+    fn test_escape_filename_mixed() {
+        // TAB, LF, CR -> \\t, \\n, \\r. Backslash preserved.
+        assert_eq!(
+            escape_filename("a\t\n\r\\b"),
+            r"a\\t\\n\\r\b"
+        );
+    }
+
+    #[test]
+    fn test_escape_filename_empty() {
+        assert_eq!(escape_filename(""), "");
+    }
+
+    #[test]
+    fn test_escape_filename_no_special_chars() {
+        assert_eq!(escape_filename("normal_filename.txt"), "normal_filename.txt");
     }
 }
