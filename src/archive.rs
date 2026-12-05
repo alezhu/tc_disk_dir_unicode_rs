@@ -112,6 +112,7 @@ fn unescape_filename(name: &str) -> String {
 }
 
 /// A single parsed archive entry.
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) file_name: String,
     pub(crate) is_dir: bool,
@@ -126,10 +127,7 @@ pub(crate) struct Archive {
     utf8: bool,
     src_dir: String,
     last_cur_dir: String,
-    cur_file_name: String,
-    cur_is_dir: bool,
-    cur_unp_size: u64,
-    cur_file_time: i32,
+    cur: Entry,
     change_vol: Option<ChangeVolProc>,
     change_vol_w: Option<ChangeVolProcW>,
     process_data: Option<ProcessDataProc>,
@@ -236,13 +234,10 @@ impl Archive {
         let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
         let dos_time = parse_dos_time(pdate, ptime);
 
-        self.cur_file_name = file_name.clone();
-        self.cur_is_dir = is_dir;
-        self.cur_file_time = dos_time;
-        self.cur_unp_size = size.unwrap_or(0);
+        self.cur = Entry { file_name: file_name.clone(), is_dir, size, dos_time };
 
         log_debug!("next_entry: file_name={}, is_dir={}, size={:?}, dos_time={}", file_name, is_dir, size, dos_time);
-        Ok(Entry { file_name, is_dir, size, dos_time })
+        Ok(self.cur.clone())
     }
 
     /// Ask TC for a new source file location (ANSI or Unicode callback).
@@ -371,10 +366,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 utf8,
                 src_dir: String::new(),
                 last_cur_dir: String::new(),
-                cur_file_name: String::new(),
-                cur_is_dir: false,
-                cur_unp_size: 0,
-                cur_file_time: -1,
+                cur: Entry { file_name: String::new(), is_dir: false, size: None, dos_time: -1 },
                 change_vol: None,
                 change_vol_w: None,
                 process_data: None,
@@ -496,7 +488,7 @@ pub(crate) unsafe fn process_file(
     dest_path: Option<String>,
     dest_name: Option<String>,
 ) -> i32 {
-    log_debug!("process_file: operation={}, cur_file_name={}, cur_is_dir={}, cur_unp_size={}", operation, ar.cur_file_name, ar.cur_is_dir, ar.cur_unp_size);
+    log_debug!("process_file: operation={}, cur_file_name={}, cur_is_dir={}, cur_unp_size={:?}", operation, ar.cur.file_name, ar.cur.is_dir, ar.cur.size);
     if operation != PK_EXTRACT && operation != PK_TEST {
         log_debug!("process_file: operation is PK_SKIP, returning 0");
         return 0; // PK_SKIP
@@ -514,13 +506,13 @@ pub(crate) unsafe fn process_file(
         match dest_name {
             Some(n) => trg.push_str(&n),
             // as in original: full relative path is appended
-            None => trg.push_str(&ar.cur_file_name),
+            None => trg.push_str(&ar.cur.file_name),
         }
     }
     log_debug!("process_file: target path={}", trg);
 
     // Directories: just create
-    if ar.cur_is_dir {
+    if ar.cur.is_dir {
         if operation == PK_EXTRACT {
             if let Err(e) = fs::create_dir_all(&trg) {
                 log_err!("process_file: failed to create directory {}: {}", trg, e);
@@ -531,7 +523,7 @@ pub(crate) unsafe fn process_file(
     }
 
     // Source file (ask user for new path on failure)
-    let mut src_path = format!("{}{}", ar.src_dir, ar.cur_file_name);
+    let mut src_path = format!("{}{}", ar.src_dir, ar.cur.file_name);
     log_debug!("process_file: source path={}", src_path);
     const MAX_VOLUME_RETRIES: u32 = 3;
     let mut retries = 0;
@@ -583,11 +575,11 @@ pub(crate) unsafe fn process_file(
     };
 
     // filename for progress callback
-    let mut name_a = string_to_ansi(&ar.cur_file_name);
+    let mut name_a = string_to_ansi(&ar.cur.file_name);
     name_a.push(0);
-    let mut name_w = wide(&ar.cur_file_name);
+    let mut name_w = wide(&ar.cur.file_name);
     let show_progress =
-        ar.cur_unp_size > 0 && (ar.process_data_w.is_some() || ar.process_data.is_some());
+        ar.cur.size.unwrap_or(0) > 0 && (ar.process_data_w.is_some() || ar.process_data.is_some());
 
     let mut buf = vec![0u8; 32768];
     let mut result = 0i32;
@@ -633,7 +625,7 @@ pub(crate) unsafe fn process_file(
 
     if result == 0 && operation == PK_EXTRACT {
         // Set time on temp file
-        let _ = set_file_dos_time_by_path(&tmp_path, ar.cur_file_time);
+        let _ = set_file_dos_time_by_path(&tmp_path, ar.cur.dos_time);
         // Atomic replace (on Windows rename is atomic for same-volume replacement)
         if let Err(e) = fs::rename(&tmp_path, &trg) {
             log_err!("process_file: failed to rename temp file to target: {}", e);
