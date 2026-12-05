@@ -62,7 +62,7 @@ pub unsafe extern "system" fn ProcessFile(
     dest_path: *const u8,
     dest_name: *const u8,
 ) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return 0 };
+    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
     process_file(ar, operation, opt_cstr(dest_path), opt_cstr(dest_name))
 }
 
@@ -131,7 +131,7 @@ pub unsafe extern "system" fn ProcessFileW(
     dest_path: *const u16,
     dest_name: *const u16,
 ) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return 0 };
+    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
     process_file(ar, operation, opt_wstr(dest_path), opt_wstr(dest_name))
 }
 
