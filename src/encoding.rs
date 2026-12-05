@@ -155,12 +155,34 @@ fn last_complete_ansi_char(bytes: &[u8]) -> usize {
     if bytes.is_empty() {
         return 0;
     }
+    // MB_ERR_INVALID_CHARS is not supported for every code page / Windows
+    // version (e.g. CP_SYMBOL); in that case every probe returns 0 and a
+    // binary search would yield 0, blanking out the whole name. Probe with a
+    // single ASCII byte, which is valid on every ANSI code page, to detect
+    // whether the flag is accepted.
+    let flag_supported = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            MB_ERR_INVALID_CHARS,
+            b"A".as_ptr(),
+            1,
+            null_mut(),
+            0,
+        ) > 0
+    };
+    if !flag_supported {
+        log_warn!(
+            "last_complete_ansi_char: MB_ERR_INVALID_CHARS unsupported for CP_ACP, truncating at byte boundary"
+        );
+        // Fallback: truncate at cap - 1 (bytes.len()) instead of returning 0.
+        return bytes.len();
+    }
     // Use MultiByteToWideChar to validate: it fails on incomplete sequences.
     // Binary search the last valid prefix.
     let mut lo = 0;
     let mut hi = bytes.len();
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         unsafe {
             let n = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), mid as i32, null_mut(), 0);
             if n > 0 {
@@ -205,7 +227,7 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ansi_to_string, string_to_ansi};
+    use super::{ansi_to_string, copy_ansi, string_to_ansi};
 
     #[test]
     fn ascii_roundtrip() {
@@ -217,5 +239,13 @@ mod tests {
     fn empty_is_empty() {
         assert_eq!(ansi_to_string(b""), "");
         assert!(string_to_ansi("").is_empty());
+    }
+
+    #[test]
+    fn copy_ansi_truncates_to_cap_minus_one() {
+        let mut buf = [0u8; 5];
+        unsafe { copy_ansi(buf.as_mut_ptr(), buf.len(), "abcdefgh") };
+        assert_eq!(&buf[..4], b"abcd");
+        assert_eq!(buf[4], 0);
     }
 }

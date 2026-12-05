@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Creating a catalog with nothing selected now reports an error instead of writing an empty file.
 - The progress dialog shown while creating a catalog displays the full relative path of the processed item.
 - File dates are now restored reliably when copying files back from a catalog, and entries with an unreadable date get a valid fallback date.
+- Names shortened to the Total Commander length limit are no longer blanked out on systems that reject strict ANSI validation.
 
 ## [1.0.0] - 2026-12-04
 
