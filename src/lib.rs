@@ -17,12 +17,13 @@
 //! - `dos_time` — DOS time <-> SYSTEMTIME/FILETIME;
 //! - `encoding` — ANSI/UTF-16/UTF-8 and C-strings.
 
-#![allow(non_snake_case, dead_code, clippy::missing_safety_doc)]
+#![allow(non_snake_case, clippy::missing_safety_doc)]
 
 mod archive;
 mod dos_time;
 mod encoding;
 mod exports;
+#[allow(dead_code)]
 mod ffi;
 mod logging;
 mod pack;

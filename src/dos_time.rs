@@ -4,8 +4,6 @@
 //! Total Commander expects DOS time as `(date << 16) | time`,
 //! while filesystem needs `SYSTEMTIME`/`FILETIME`.
 
-use std::fs::File;
-use std::os::windows::io::AsRawHandle;
 use std::ptr::null;
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
@@ -96,34 +94,7 @@ pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> std::io::Result
     Ok(())
 }
 
-/// Set file time from DOS format (for archive extraction).
-pub(crate) fn set_file_dos_time(f: &File, dos: i32) {
-    if dos == -1 {
-        return;
-    }
-    let t = dos as u32;
-    unsafe {
-        let date = (t >> 16) as u16;
-        let time = (t & 0xFFFF) as u16;
-        let st = SYSTEMTIME {
-            wYear: ((date >> 9) & 0x7F) + 1980,
-            wMonth: (date >> 5) & 0x0F,
-            wDayOfWeek: 0,
-            wDay: date & 0x1F,
-            wHour: time >> 11,
-            wMinute: (time >> 5) & 0x3F,
-            wSecond: (time & 0x1F) * 2,
-            wMilliseconds: 0,
-        };
-        let mut local: FILETIME = std::mem::zeroed();
-        let mut utc: FILETIME = std::mem::zeroed();
-        if SystemTimeToFileTime(&st, &mut local) != 0
-            && LocalFileTimeToFileTime(&local, &mut utc) != 0
-        {
-            SetFileTime(f.as_raw_handle(), null(), null(), &utc);
-        }
-    }
-}
+
 
 #[cfg(test)]
 mod tests {
