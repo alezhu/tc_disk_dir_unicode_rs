@@ -636,6 +636,21 @@ pub(crate) unsafe fn process_file(
     }
     log_debug!("process_file: total bytes read={}", total_read);
 
+    // Verify that we read the expected number of bytes (if size is known).
+    // If the source is shorter than expected, the archive is truncated.
+    if result == 0 && !cancelled {
+        if let Some(expected) = ar.cur.size {
+            if total_read != expected {
+                log_err!(
+                    "process_file: size mismatch: expected {} bytes, got {} bytes",
+                    expected,
+                    total_read
+                );
+                result = E_EREAD;
+            }
+        }
+    }
+
     // Drop out before filesystem ops (file gets closed)
     drop(out);
 
