@@ -235,7 +235,9 @@ pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entr
 }
 
 pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: &Entry) {
-    ptr::write_bytes(data, 0, 1);
+    // Don't touch reserved (and comment fields): their size in TC header doesn't depend on us.
+    let head = std::mem::offset_of!(HeaderDataEx, reserved);
+    ptr::write_bytes(data as *mut u8, 0, head);
     copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, 1024, arc_name);
     copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, 1024, &e.file_name);
     if e.is_dir {
