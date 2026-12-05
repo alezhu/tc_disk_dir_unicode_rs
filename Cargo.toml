@@ -17,6 +17,10 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+tempfile = "3.10"
+serial_test = "3.0"
+
 [profile.release]
 opt-level = "z"
 lto = true
