@@ -50,11 +50,13 @@ pub(crate) fn init() {
         .open(&log_path)
     {
         Ok(file) => {
-            let mut logger = LOGGER.lock().unwrap();
+            let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
             *logger = Some(Logger { file });
             // Write session start marker
-            let _ = writeln!(logger.as_mut().unwrap().file, "=== Diskdir plugin session started at {} ===", timestamp());
-            let _ = logger.as_mut().unwrap().file.flush();
+            if let Some(l) = logger.as_mut() {
+                let _ = writeln!(l.file, "=== Diskdir plugin session started at {} ===", timestamp());
+                let _ = l.file.flush();
+            }
         }
         Err(e) => {
             // Silently fail — logging is best-effort
@@ -85,7 +87,7 @@ fn timestamp() -> String {
 
 /// Write a formatted log line.
 pub(crate) fn write_log(level: &str, target: &str, msg: &str) {
-    let mut logger = LOGGER.lock().unwrap();
+    let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(l) = logger.as_mut() {
         let _ = writeln!(l.file, "{} [{}] {}: {}", timestamp(), level, target, msg);
         let _ = l.file.flush();

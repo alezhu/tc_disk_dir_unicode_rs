@@ -397,7 +397,9 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             // Generate a new handle key and store in registry
             let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let handle = key as Handle;
-            registry().lock().unwrap().insert(key, ar);
+            if let Ok(mut reg) = registry().lock() {
+                reg.insert(key, ar);
+            }
             log_debug!("open: success, handle={}", handle);
             handle
         }
@@ -433,11 +435,12 @@ pub(crate) fn close(h: Handle) {
         return;
     }
     let key = h as HandleKey;
-    let mut reg = registry().lock().unwrap();
-    if reg.remove(&key).is_some() {
-        log_debug!("close: handle={}", h);
-    } else {
-        log_warn!("close: invalid or already closed handle={}", h);
+    if let Ok(mut reg) = registry().lock() {
+        if reg.remove(&key).is_some() {
+            log_debug!("close: handle={}", h);
+        } else {
+            log_warn!("close: invalid or already closed handle={}", h);
+        }
     }
 }
 
@@ -652,8 +655,10 @@ pub(crate) unsafe fn process_file(
         if show_progress {
             let go = if let Some(cb) = ar.process_data_w {
                 cb(name_w.as_mut_ptr(), n as i32)
+            } else if let Some(cb) = ar.process_data {
+                cb(name_a.as_mut_ptr(), n as i32)
             } else {
-                (ar.process_data.unwrap())(name_a.as_mut_ptr(), n as i32)
+                1 // no callback registered, continue
             };
             if go == 0 {
                 log_debug!("process_file: user cancelled via progress callback");

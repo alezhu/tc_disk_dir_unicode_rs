@@ -33,22 +33,26 @@ static PACKER_PROCESS_DATA: Mutex<Option<ProcessDataProc>> = Mutex::new(None);
 static PACKER_PROCESS_DATA_W: Mutex<Option<ProcessDataProcW>> = Mutex::new(None);
 
 pub(crate) fn set_process_data(proc_: Option<ProcessDataProc>) {
-    *PACKER_PROCESS_DATA.lock().unwrap() = proc_;
+    if let Ok(mut guard) = PACKER_PROCESS_DATA.lock() {
+        *guard = proc_;
+    }
 }
 
 pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
-    *PACKER_PROCESS_DATA_W.lock().unwrap() = proc_;
+    if let Ok(mut guard) = PACKER_PROCESS_DATA_W.lock() {
+        *guard = proc_;
+    }
 }
 
 /// Packer progress: Unicode callback first, then ANSI. false = abort.
 fn progress(name: &str, size: u64) -> bool {
     let sz = size.min(i32::MAX as u64) as i32;
-    let w = *PACKER_PROCESS_DATA_W.lock().unwrap();
+    let w = PACKER_PROCESS_DATA_W.lock().ok().map(|g| *g).unwrap_or(None);
     if let Some(cb) = w {
         let mut n = wide(name);
         return unsafe { cb(n.as_mut_ptr(), sz) } != 0;
     }
-    let a = *PACKER_PROCESS_DATA.lock().unwrap();
+    let a = PACKER_PROCESS_DATA.lock().ok().map(|g| *g).unwrap_or(None);
     if let Some(cb) = a {
         let mut n = string_to_ansi(name);
         n.push(0);
