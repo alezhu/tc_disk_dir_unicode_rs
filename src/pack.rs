@@ -98,6 +98,9 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         if rel.ends_with('\\') {
             rel.pop();
         }
+        // Keep the full relative path for the progress callback: TC displays it
+        // in the progress dialog, so it must not be truncated to a basename.
+        let progress_name = item.clone();
         let full = format!("{src}{rel}");
 
         let md = match fs::metadata(&full) {
@@ -130,7 +133,7 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
             rel_escaped, size, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
         ));
 
-        if !progress(&rel, size) {
+        if !progress(&progress_name, size) {
             run_ok = false;
             log_debug!("pack_files: user cancelled via progress callback");
         }

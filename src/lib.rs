@@ -202,6 +202,61 @@ mod integration_tests {
         assert_eq!(open_result, crate::ffi::E_UNKNOWN_FORMAT);
     }
 
+    /// Records names passed to the pack progress callback.
+    static PROGRESS_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "system" fn record_progress(name: *mut u8, _size: i32) -> i32 {
+        if !name.is_null() {
+            PROGRESS_NAMES
+                .lock()
+                .unwrap()
+                .push(crate::encoding::cstr(name));
+        }
+        1
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_progress_receives_full_relative_path() {
+        use crate::pack::set_process_data;
+
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        let nested = src_dir.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("file.txt"), b"data").unwrap();
+
+        let mut src_dir_str = src_dir.to_string_lossy().to_string();
+        if !src_dir_str.ends_with('\\') {
+            src_dir_str.push('\\');
+        }
+        let packed_file = temp_dir.path().join("packed.txt");
+        let items = vec!["sub\\".to_string(), "sub\\file.txt".to_string()];
+
+        PROGRESS_NAMES.lock().unwrap().clear();
+        set_process_data(Some(record_progress));
+        let result = pack_files(
+            packed_file.to_string_lossy().as_ref(),
+            &src_dir_str,
+            &items,
+        );
+        set_process_data(None);
+
+        assert_eq!(result, 0, "pack_files failed with code {}", result);
+        let names = PROGRESS_NAMES.lock().unwrap().clone();
+        assert!(
+            names.iter().any(|n| n == "sub\\file.txt"),
+            "progress callback must receive the full relative path, got {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "file.txt"),
+            "progress callback must not receive a truncated basename, got {names:?}"
+        );
+    }
+
     #[test]
     #[serial]
     fn test_pack_empty_items_returns_no_files() {

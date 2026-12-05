@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Opening a malformed catalog file no longer consumes unbounded memory.
 - Creating a catalog with nothing selected now reports an error instead of writing an empty file.
+- The progress dialog shown while creating a catalog displays the full relative path of the processed item.
 
 ## [1.0.0] - 2026-12-04
 
