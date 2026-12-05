@@ -37,21 +37,72 @@ mod pack;
 mod integration_tests {
     use crate::archive::{open, close};
     use crate::logging::init;
+    use crate::pack::pack_files;
+    use serial_test::serial;
     use std::fs;
+    use tempfile::TempDir;
+
+    /// Create a temporary test archive with valid diskdir format.
+    fn create_test_archive(dir: &TempDir) -> std::path::PathBuf {
+        let archive_path = dir.path().join("test.txt");
+        let content = "test.txt\t123\t2024.01.15\t12:30:45\r\ndir1\\\t0\t2024.01.15\t12:31:00\r\n";
+        fs::write(&archive_path, content).unwrap();
+        archive_path
+    }
+
+    /// Create a temporary source directory with test files for packing.
+    fn create_test_source_dir(dir: &TempDir) -> std::path::PathBuf {
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        // Create file1.txt
+        let file1 = src_dir.join("file1.txt");
+        fs::write(&file1, "content of file1").unwrap();
+
+        // Create dir1/
+        let dir1 = src_dir.join("dir1");
+        fs::create_dir_all(&dir1).unwrap();
+
+        // Create file2.txt
+        let file2 = src_dir.join("file2.txt");
+        fs::write(&file2, "content of file2").unwrap();
+
+        src_dir
+    }
+
+    /// Get the log file path.
+    fn log_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log")
+    }
+
+    /// Read log file content, return empty string if not exists.
+    fn read_log() -> String {
+        fs::read_to_string(log_path()).unwrap_or_default()
+    }
+
+    /// Clear log file if exists.
+    fn clear_log() {
+        let _ = fs::remove_file(log_path());
+    }
 
     #[test]
+    #[serial]
     fn test_open_with_logging() {
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
+        clear_log();
+
+        let temp_dir = TempDir::new().unwrap();
+        let test_file = create_test_archive(&temp_dir);
+
         // Initialize logger
         init();
 
-        let test_file = "test_archive/test.txt";
         println!("Testing open() with logging enabled...");
-        println!("Test file: {}", test_file);
+        println!("Test file: {}", test_file.display());
 
         let mut open_result = 0;
-        let handle = open(test_file.to_string(), &mut open_result);
+        let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_ne!(handle, 0, "Failed to open archive, open_result={}", open_result);
         println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
@@ -61,11 +112,11 @@ mod integration_tests {
         println!("Archive closed.");
 
         // Check log file
-        let log_path = std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log");
+        let log_path = log_path();
         println!("\nLog file: {}", log_path.display());
         assert!(log_path.exists(), "Log file not found!");
 
-        let content = fs::read_to_string(&log_path).unwrap_or_default();
+        let content = read_log();
         println!("Log content:\n{}", content);
 
         // Verify log contains expected entries
@@ -74,30 +125,54 @@ mod integration_tests {
     }
 
     #[test]
+    #[serial]
     fn test_pack_with_logging() {
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
+        clear_log();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = create_test_source_dir(&temp_dir);
+        let packed_file = temp_dir.path().join("packed_test.txt");
+
+        println!("Testing pack_files() with logging enabled...");
+
+        let items = vec![
+            "file1.txt".to_string(),
+            "dir1\\".to_string(),
+            "file2.txt".to_string(),
+        ];
+        // Ensure src_dir ends with backslash for proper path concatenation in pack_files
+        let mut src_dir_str = src_dir.to_string_lossy().to_string();
+        if !src_dir_str.ends_with('\\') {
+            src_dir_str.push('\\');
+        }
+
         // Initialize logger
         init();
 
-        let packed_file = "test_archive/packed_test.txt";
-        let src_dir = "test_archive/";
-        let items = vec!["file1.txt".to_string(), "dir1\\".to_string(), "file2.txt".to_string()];
-
-        // Clean up any existing file
-        let _ = fs::remove_file(packed_file);
-
-        println!("Testing pack_files() with logging enabled...");
-        let result = crate::pack::pack_files(packed_file, src_dir, &items);
+        let result = pack_files(
+            packed_file.to_string_lossy().as_ref(),
+            &src_dir_str,
+            &items,
+        );
         assert_eq!(result, 0, "pack_files failed with code {}", result);
         println!("SUCCESS: Archive packed, result={}", result);
 
+        // Verify archive was created and has correct content
+        assert!(packed_file.exists(), "Packed archive not created");
+        let content = fs::read_to_string(&packed_file).unwrap();
+        println!("Archive content:\n{}", content);
+        assert!(content.contains("file1.txt"));
+        assert!(content.contains("dir1\\"));
+        assert!(content.contains("file2.txt"));
+
         // Check log file
-        let log_path = std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log");
+        let log_path = log_path();
         println!("\nLog file: {}", log_path.display());
         assert!(log_path.exists(), "Log file not found!");
 
-        let content = fs::read_to_string(&log_path).unwrap_or_default();
+        let content = read_log();
         println!("Log content:\n{}", content);
 
         // Verify log contains expected entries
@@ -105,18 +180,23 @@ mod integration_tests {
     }
 
     #[test]
+    #[serial]
     fn test_no_logging_without_env_var() {
         // Ensure logging is disabled
         std::env::remove_var("DISKDIR_LOG");
+        clear_log();
+
+        let temp_dir = TempDir::new().unwrap();
+        let test_file = create_test_archive(&temp_dir);
+
         // Initialize logger (should not create log file)
         init();
 
-        let test_file = "test_archive/test.txt";
         println!("Testing open() WITHOUT logging enabled...");
-        println!("Test file: {}", test_file);
+        println!("Test file: {}", test_file.display());
 
         let mut open_result = 0;
-        let handle = open(test_file.to_string(), &mut open_result);
+        let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_ne!(handle, 0, "Failed to open archive, open_result={}", open_result);
         println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
@@ -126,37 +206,41 @@ mod integration_tests {
         println!("Archive closed.");
 
         // Check log file - should NOT exist
-        let log_path = std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log");
+        let log_path = log_path();
         println!("\nLog file: {}", log_path.display());
-        // Note: previous tests may have created the log file, so we just check no new entries were added
-        // by checking the file size before and after would be better, but for now just verify it doesn't crash
-        println!("Test completed without logging - no panic means logging was properly disabled");
+        assert!(!log_path.exists(), "Log file should not exist when DISKDIR_LOG is not set");
+        println!("Verified: no log file created when logging disabled");
     }
 
     #[test]
+    #[serial]
     fn test_error_logging() {
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
+        clear_log();
+
+        let temp_dir = TempDir::new().unwrap();
+        let test_file = temp_dir.path().join("nonexistent.txt");
+
         // Initialize logger
         init();
 
-        let test_file = "test_archive/nonexistent.txt";
         println!("Testing open() with non-existent file...");
-        println!("Test file: {}", test_file);
+        println!("Test file: {}", test_file.display());
 
         let mut open_result = 0;
-        let handle = open(test_file.to_string(), &mut open_result);
+        let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_eq!(handle, 0, "Expected failure for non-existent file");
         assert_eq!(open_result, crate::ffi::E_EOPEN, "Expected E_EOPEN error code");
         println!("SUCCESS: Got expected error, open_result={}", open_result);
 
         // Check log file
-        let log_path = std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log");
+        let log_path = log_path();
         println!("\nLog file: {}", log_path.display());
         assert!(log_path.exists(), "Log file not found!");
 
-        let content = fs::read_to_string(&log_path).unwrap_or_default();
+        let content = read_log();
         println!("Log content:\n{}", content);
 
         // Verify log contains error entry
@@ -165,9 +249,12 @@ mod integration_tests {
     }
 
     #[test]
+    #[serial]
     fn test_encoding_logging() {
         // Enable logging
         std::env::set_var("DISKDIR_LOG", "1");
+        clear_log();
+
         // Initialize logger
         init();
 
@@ -188,11 +275,11 @@ mod integration_tests {
         assert!(representable, "ASCII should be ANSI representable");
 
         // Check log file
-        let log_path = std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log");
+        let log_path = log_path();
         println!("\nLog file: {}", log_path.display());
         assert!(log_path.exists(), "Log file not found!");
 
-        let content = fs::read_to_string(&log_path).unwrap_or_default();
+        let content = read_log();
         println!("Log content:\n{}", content);
 
         // Verify log contains encoding warnings
