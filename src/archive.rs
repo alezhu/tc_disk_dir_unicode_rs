@@ -332,8 +332,11 @@ pub(crate) unsafe fn process_file(
                     None => return E_EOPEN,
                     Some(new_path) => {
                         src_path = new_path;
-                        if let Some(p) = src_path.find(ar.cur_file_name.as_str()) {
-                            ar.src_dir = src_path[..p].to_owned();
+                        if let Some(parent) = Path::new(&src_path).parent() {
+                            ar.src_dir = parent.to_string_lossy().into_owned();
+                            if !ar.src_dir.is_empty() && !ar.src_dir.ends_with('\\') {
+                                ar.src_dir.push('\\');
+                            }
                         }
                     }
                 }
