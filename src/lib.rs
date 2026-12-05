@@ -286,6 +286,80 @@ mod integration_tests {
 
     #[test]
     #[serial]
+    fn test_pack_replaces_existing_catalog() {
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("file.txt"), b"data").unwrap();
+
+        let src = format!("{}\\", src_dir.to_string_lossy());
+        let packed_file = temp_dir.path().join("catalog.txt");
+        // TC may pass an existing catalog that the user agreed to replace.
+        fs::write(&packed_file, b"stale catalog\r\n").unwrap();
+
+        let items = vec!["file.txt".to_string()];
+        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+
+        assert_eq!(result, 0, "pack_files failed with code {}", result);
+        let content = fs::read_to_string(&packed_file).unwrap();
+        assert!(
+            content.contains("file.txt\t4\t"),
+            "existing catalog must be replaced, got {content:?}"
+        );
+        assert!(
+            !content.contains("stale catalog"),
+            "old catalog content must not survive, got {content:?}"
+        );
+    }
+
+    /// Always cancels packing, emulating the Cancel button in TC.
+    unsafe extern "system" fn cancel_progress(_name: *mut u8, _size: i32) -> i32 {
+        0
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_cancel_keeps_existing_catalog() {
+        use crate::pack::set_process_data;
+
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("file.txt"), b"data").unwrap();
+
+        let src = format!("{}\\", src_dir.to_string_lossy());
+        let packed_file = temp_dir.path().join("catalog.txt");
+        let previous = b"previous catalog\r\n";
+        fs::write(&packed_file, previous).unwrap();
+
+        let items = vec!["file.txt".to_string()];
+        set_process_data(Some(cancel_progress));
+        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+        set_process_data(None);
+
+        assert_eq!(result, crate::ffi::E_EABORTED);
+        assert_eq!(
+            fs::read(&packed_file).unwrap(),
+            previous,
+            "cancelled packing must leave the existing catalog untouched"
+        );
+        // No temporary archive may be left behind.
+        let leftovers: Vec<_> = fs::read_dir(temp_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
+    }
+
+    #[test]
+    #[serial]
     fn test_no_logging_without_env_var() {
         // Ensure logging is disabled
         std::env::remove_var("DISKDIR_LOG");

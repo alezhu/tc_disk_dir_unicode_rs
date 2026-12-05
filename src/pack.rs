@@ -11,8 +11,8 @@ use crate::dos_time::local_systemtime_from_filetime;
 use crate::encoding::{ansi_representable, string_to_ansi, wide};
 use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES,
-    E_NOT_SUPPORTED,
 };
+use crate::temp_file::create_unique_temp;
 use crate::{log_debug, log_err, log_warn};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
@@ -74,18 +74,29 @@ fn progress(name: &str, size: u64) -> bool {
 /// Write item list to text archive. Returns WCX error code.
 pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     log_debug!("pack_files: packed={}, src={}, items_count={}", packed, src, items.len());
-    if Path::new(packed).exists() {
-        log_warn!("pack_files: archive already exists: {}", packed);
-        return E_NOT_SUPPORTED;
-    }
     if items.is_empty() {
         log_warn!("pack_files: no items to pack");
         return E_NO_FILES;
     }
-    let file = match File::create(packed) {
+    // PackedFile may name an existing catalog that the user agreed to replace.
+    // Build the new catalog next to it and swap it in only when it is complete,
+    // so a failed or cancelled run leaves the previous catalog untouched.
+    let target_dir = Path::new(packed)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp_path = match create_unique_temp(target_dir, "pk") {
+        Ok(path) => path,
+        Err(e) => {
+            log_err!("pack_files: failed to create temporary archive for {}: {}", packed, e);
+            return E_ECREATE;
+        }
+    };
+    let file = match File::create(&tmp_path) {
         Ok(f) => f,
         Err(e) => {
-            log_err!("pack_files: failed to create archive {}: {}", packed, e);
+            log_err!("pack_files: failed to open temporary archive {}: {}", tmp_path, e);
+            let _ = fs::remove_file(&tmp_path);
             return E_ECREATE;
         }
     };
@@ -185,10 +196,11 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         w.flush()
     })();
 
-    // On error or user abort, delete the created archive file
+    // On error or user abort, delete the temporary file: the existing catalog,
+    // if any, must stay as it was.
     if res.is_err() || !run_ok {
-        if let Err(e) = fs::remove_file(packed) {
-            log_warn!("pack_files: failed to delete archive on error/abort: {}", e);
+        if let Err(e) = fs::remove_file(&tmp_path) {
+            log_warn!("pack_files: failed to delete temporary archive on error/abort: {}", e);
         }
         if let Err(e) = &res {
             log_err!("pack_files: write error: {}", e);
@@ -198,8 +210,17 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
             E_EABORTED
         }
     } else {
-        log_debug!("pack_files: success");
-        0
+        match fs::rename(&tmp_path, packed) {
+            Ok(()) => {
+                log_debug!("pack_files: success");
+                0
+            }
+            Err(e) => {
+                log_err!("pack_files: failed to replace archive {}: {}", packed, e);
+                let _ = fs::remove_file(&tmp_path);
+                E_ECREATE
+            }
+        }
     }
 }
 
