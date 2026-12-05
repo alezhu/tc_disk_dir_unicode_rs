@@ -186,6 +186,24 @@ mod integration_tests {
 
     #[test]
     #[serial]
+    fn test_open_rejects_oversized_line() {
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let archive_path = temp_dir.path().join("huge.txt");
+        // A single line larger than the parser's cap, with no newline.
+        fs::write(&archive_path, vec![b'A'; 512 * 1024]).unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().to_string(), &mut open_result);
+
+        assert_eq!(handle, 0, "oversized archive must be rejected");
+        assert_eq!(open_result, crate::ffi::E_UNKNOWN_FORMAT);
+    }
+
+    #[test]
+    #[serial]
     fn test_no_logging_without_env_var() {
         // Ensure logging is disabled
         std::env::remove_var("DISKDIR_LOG");

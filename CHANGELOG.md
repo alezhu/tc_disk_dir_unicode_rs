@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - GitHub Actions workflow to build and release both variants on tag push
 - Build scripts (`build.ps1`, `publish.ps1`) support `-StaticOnly` and `-DynamicOnly` switches
 
+### Fixed
+
+- Opening a malformed catalog file no longer consumes unbounded memory.
+
 ## [1.0.0] - 2026-12-04
 
 ### Added

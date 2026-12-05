@@ -182,6 +182,62 @@ pub(crate) struct Archive {
     change_vol_w: Option<ChangeVolProcW>,
     process_data: Option<ProcessDataProc>,
     process_data_w: Option<ProcessDataProcW>,
+    /// Reusable buffer for reading a single line.
+    line_buf: Vec<u8>,
+}
+
+/// Maximum bytes in a single archive line (excluding CR/LF). Prevents
+/// unbounded memory growth when parsing a malformed file without newlines.
+const MAX_LINE_BYTES: usize = 256 * 1024;
+
+/// Read one line (CR/LF stripped) into `buf` with a hard size limit.
+///
+/// Returns `Ok(false)` at EOF and `Ok(true)` when a line was read.
+/// Returns `Err(InvalidData)` when the line exceeds `MAX_LINE_BYTES`; the rest
+/// of the oversized line is discarded so parsing can resync at the next line.
+fn read_capped_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<bool> {
+    buf.clear();
+    // +2 leaves room for a trailing CR/LF on a maximal-size line.
+    let limit = MAX_LINE_BYTES + 2;
+    let n = reader.by_ref().take(limit as u64).read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(false);
+    }
+    let has_newline = buf.last() == Some(&b'\n');
+    if !has_newline && n >= limit {
+        // Hit the cap before a newline: drop the remainder of this line.
+        skip_line_remainder(reader)?;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "archive line exceeds maximum length",
+        ));
+    }
+    while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
+        buf.pop();
+    }
+    if buf.len() > MAX_LINE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "archive line exceeds maximum length",
+        ));
+    }
+    Ok(true)
+}
+
+/// Discard bytes up to and including the next `\n` (or EOF).
+fn skip_line_remainder<R: BufRead>(reader: &mut R) -> io::Result<()> {
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = available.len();
+        reader.consume(len);
+    }
 }
 
 impl Archive {
@@ -207,21 +263,17 @@ impl Archive {
     }
 
     fn read_line(&mut self) -> Result<Option<String>, ()> {
-        let mut buf = Vec::new();
-        match self.reader.read_until(b'\n', &mut buf) {
-            Ok(0) => Ok(None),
-            Ok(_) => {
-                while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
-                    buf.pop();
-                }
-                Ok(Some(if self.utf8 {
-                    String::from_utf8_lossy(&buf).into_owned()
-                } else {
-                    ansi_to_string(&buf)
-                }))
-            }
+        let utf8 = self.utf8;
+        let buf = &mut self.line_buf;
+        match read_capped_line(&mut self.reader, buf) {
+            Ok(false) => Ok(None),
+            Ok(true) => Ok(Some(if utf8 {
+                String::from_utf8_lossy(buf).into_owned()
+            } else {
+                ansi_to_string(buf)
+            })),
             Err(e) => {
-                log_err!("read_line: IO error: {}", e);
+                log_err!("read_line: {}", e);
                 Err(())
             }
         }
@@ -349,13 +401,9 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             let mut lines_read = 0;
             let mut buf = Vec::new();
             while lines_read < 2 {
-                buf.clear();
-                match reader.read_until(b'\n', &mut buf) {
-                    Ok(0) => break, // EOF
-                    Ok(_) => {
-                        while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
-                            buf.pop();
-                        }
+                match read_capped_line(&mut reader, &mut buf) {
+                    Ok(false) => break, // EOF
+                    Ok(true) => {
                         if buf.is_empty() {
                             continue; // skip empty lines
                         }
@@ -373,7 +421,11 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                     }
                     Err(e) => {
                         log_err!("open: read error during format validation: {}", e);
-                        *open_result = E_EREAD;
+                        *open_result = if e.kind() == io::ErrorKind::InvalidData {
+                            E_UNKNOWN_FORMAT
+                        } else {
+                            E_EREAD
+                        };
                         return 0;
                     }
                 }
@@ -422,6 +474,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 change_vol_w: None,
                 process_data: None,
                 process_data_w: None,
+                line_buf: Vec::new(),
             };
             // Generate a new handle key and store in registry
             let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -743,7 +796,10 @@ pub(crate) unsafe fn process_file(
 
 #[cfg(test)]
 mod tests {
-    use super::{unescape_filename, strip_drive, find_unc_root_end, strip_drive_letter_prefix};
+    use super::{
+        find_unc_root_end, read_capped_line, strip_drive, strip_drive_letter_prefix,
+        unescape_filename, MAX_LINE_BYTES,
+    };
 
     #[test]
     fn test_unescape_filename_tab() {
@@ -916,5 +972,46 @@ mod tests {
         assert_eq!(strip_drive_letter_prefix(r"1:\path"), None);
         assert_eq!(strip_drive_letter_prefix(r"path"), None);
         assert_eq!(strip_drive_letter_prefix(r"C"), None);
+    }
+
+    // --- read_capped_line tests ---
+
+    #[test]
+    fn test_read_capped_line_handles_crlf_and_eof() {
+        let data = b"first\r\nsecond";
+        let mut reader = std::io::BufReader::new(&data[..]);
+        let mut buf = Vec::new();
+
+        assert!(read_capped_line(&mut reader, &mut buf).unwrap());
+        assert_eq!(buf, b"first");
+        assert!(read_capped_line(&mut reader, &mut buf).unwrap());
+        assert_eq!(buf, b"second");
+        assert!(!read_capped_line(&mut reader, &mut buf).unwrap());
+    }
+
+    #[test]
+    fn test_read_capped_line_rejects_oversized_and_resyncs() {
+        let mut data = vec![b'A'; MAX_LINE_BYTES + 10];
+        data.extend_from_slice(b"\nnext\r\n");
+        let mut reader = std::io::BufReader::new(&data[..]);
+        let mut buf = Vec::new();
+
+        let err = read_capped_line(&mut reader, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        // Parsing must resume at the next line after the oversized one.
+        assert!(read_capped_line(&mut reader, &mut buf).unwrap());
+        assert_eq!(buf, b"next");
+    }
+
+    #[test]
+    fn test_read_capped_line_accepts_max_length() {
+        let mut data = vec![b'A'; MAX_LINE_BYTES];
+        data.extend_from_slice(b"\r\n");
+        let mut reader = std::io::BufReader::new(&data[..]);
+        let mut buf = Vec::new();
+
+        assert!(read_capped_line(&mut reader, &mut buf).unwrap());
+        assert_eq!(buf.len(), MAX_LINE_BYTES);
     }
 }
