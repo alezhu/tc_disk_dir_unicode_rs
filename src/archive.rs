@@ -90,6 +90,26 @@ fn find_unc_root_end(path: &str) -> &str {
     }
 }
 
+/// Unescape filename from diskdir format.
+/// \t -> TAB (TAB is the field separator)
+fn unescape_filename(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some('t') = chars.peek() {
+                chars.next();
+                out.push('\t');
+            } else {
+                out.push('\\');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// A single parsed archive entry.
 pub(crate) struct Entry {
     pub(crate) file_name: String,
@@ -176,7 +196,9 @@ impl Archive {
         }
 
         let mut fields = line.split('\t');
-        let name = fields.next().unwrap_or("");
+        let name_escaped = fields.next().unwrap_or("");
+        // Unescape TAB and backslash in filename
+        let name = unescape_filename(name_escaped);
         let psize = fields.next();
         let pdate = fields.next();
         let ptime = fields.next();

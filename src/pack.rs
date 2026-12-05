@@ -12,6 +12,20 @@ use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NOT_SUPPORTED,
 };
 
+/// Escape TAB in filename for diskdir format.
+/// TAB -> \t (TAB is the field separator)
+fn escape_filename(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    for ch in name.chars() {
+        if ch == '\t' {
+            out.push_str("\\t");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Packer progress callbacks: TC passes them with handle -1.
 static PACKER_PROCESS_DATA: Mutex<Option<ProcessDataProc>> = Mutex::new(None);
 static PACKER_PROCESS_DATA_W: Mutex<Option<ProcessDataProcW>> = Mutex::new(None);
@@ -77,12 +91,15 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
             }
         }
 
+        // Escape TAB and backslash in filename for diskdir format
+        let rel_escaped = escape_filename(&rel);
+
         // время модификации -> локальное
         let st = local_systemtime_from_filetime(md.last_write_time());
 
         lines.push(format!(
             "{}\t{}\t{}.{}.{}\t{}:{}.{}",
-            rel, size, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+            rel_escaped, size, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
         ));
 
         if !progress(&rel, size) {
