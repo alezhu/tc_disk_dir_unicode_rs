@@ -8,6 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{self, addr_of_mut};
 
@@ -15,6 +16,7 @@ use crate::dos_time::{parse_dos_time, set_file_dos_time_by_path};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 use crate::ffi::{MAX_PATH_ANSI, MAX_PATH_WIDE, CHUNK_SIZE, UTF8_BOM, *};
 use crate::{log_debug, log_err, log_warn};
+use windows_sys::Win32::Storage::FileSystem::GetTempFileNameW;
 
 /// Strip drive/UNC prefix from a Windows path, returning the relative part.
 /// Handles:
@@ -557,9 +559,21 @@ pub(crate) unsafe fn process_file(
         }
     };
 
-    // Use temp file: write to *.tmp, rename on success, delete on error/cancel.
-    let mut tmp_path = trg.clone();
-    tmp_path.push_str(".tmp");
+    // Use temp file: write to unique *.tmp in same directory, rename on success, delete on error/cancel.
+    // GetTempFileNameW generates a unique name (uXXXX.tmp) in the target directory,
+    // ensuring no collision with existing files and same-volume atomic rename.
+    let tmp_path = if operation == PK_EXTRACT {
+        let target_dir = Path::new(&trg).parent().unwrap_or(Path::new("."));
+        let target_dir_w: Vec<u16> = target_dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let prefix_w: Vec<u16> = "uc".encode_utf16().chain(std::iter::once(0)).collect(); // "uc" prefix for uniqueness
+        let mut tmp_name = [0u16; MAX_PATH_WIDE];
+        unsafe {
+            GetTempFileNameW(target_dir_w.as_ptr(), prefix_w.as_ptr(), 0, tmp_name.as_mut_ptr());
+        }
+        String::from_utf16_lossy(&tmp_name[..tmp_name.iter().position(|&c| c == 0).unwrap_or(MAX_PATH_WIDE)])
+    } else {
+        String::new()
+    };
     log_debug!("process_file: temp path={}", tmp_path);
 
     let mut out = if operation == PK_EXTRACT {
@@ -635,8 +649,9 @@ pub(crate) unsafe fn process_file(
         }
     }
 
-    // On any error or cancel, delete temp file
-    if result != 0 || operation != PK_EXTRACT {
+    // On error or cancel during extraction, delete temp file.
+    // For PK_TEST no temp file is created, so skip cleanup.
+    if operation == PK_EXTRACT && (result != 0 || cancelled) {
         if let Err(e) = fs::remove_file(&tmp_path) {
             log_warn!("process_file: failed to delete temp file {}: {}", tmp_path, e);
         }
