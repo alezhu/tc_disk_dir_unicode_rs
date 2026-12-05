@@ -12,9 +12,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  check:
+    name: Test and Clippy
+    uses: ./.github/workflows/ci.yml
+
   build-and-release:
     name: Build and Release
     runs-on: windows-latest
+    needs: check
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
