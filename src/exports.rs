@@ -12,18 +12,24 @@ use crate::archive::{
 };
 use crate::encoding::{ansi_list, cstr, opt_cstr, opt_wstr, wide, wide_list, wstr};
 use crate::ffi::*;
+use crate::logging::init;
+use crate::{log_debug};
 use crate::pack;
 
 // ------------------------------------------------------ export: ANSI
 
 #[no_mangle]
 pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle {
+    init();
     let d = &mut *data;
     let name = cstr(d.arc_name);
+    log_debug!("OpenArchive: arc_name={:?}", name);
     let mut open_result = 0;
     let h = open(name, &mut open_result);
     // Per WCX spec open_result = 0 on success, else error code.
-    d.open_result = if h == 0 { open_result } else { 0 };
+    let open_result_val = if h == 0 { open_result } else { 0 };
+    d.open_result = open_result_val;
+    log_debug!("OpenArchive: handle={}, open_result={}", h, open_result_val);
     h
 }
 
@@ -105,11 +111,15 @@ pub unsafe extern "system" fn DeleteFiles(_packed_file: *const u8, _delete_list:
 
 #[no_mangle]
 pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handle {
+    init();
     let d = &mut *data;
     let name = wstr(d.arc_name);
+    log_debug!("OpenArchiveW: arc_name={:?}", name);
     let mut open_result = 0;
     let h = open(name, &mut open_result);
-    d.open_result = if h == 0 { open_result } else { 0 };
+    let open_result_val = if h == 0 { open_result } else { 0 };
+    d.open_result = open_result_val;
+    log_debug!("OpenArchiveW: handle={}, open_result={}", h, open_result_val);
     h
 }
 

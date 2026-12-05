@@ -8,6 +8,8 @@ use std::slice;
 
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_ACP, MB_ERR_INVALID_CHARS};
 
+use crate::{log_debug, log_warn};
+
 /// ANSI bytes -> string (via system code page).
 pub(crate) fn ansi_to_string(b: &[u8]) -> String {
     if b.is_empty() {
@@ -16,6 +18,7 @@ pub(crate) fn ansi_to_string(b: &[u8]) -> String {
     unsafe {
         let n = MultiByteToWideChar(CP_ACP, 0, b.as_ptr(), b.len() as i32, null_mut(), 0);
         if n <= 0 {
+            log_warn!("ansi_to_string: MultiByteToWideChar failed, using lossy UTF-8 fallback");
             return String::from_utf8_lossy(b).into_owned();
         }
         let mut w = vec![0u16; n as usize];
@@ -35,6 +38,7 @@ pub(crate) fn string_to_ansi(s: &str) -> Vec<u8> {
             CP_ACP, 0, w.as_ptr(), w.len() as i32, null_mut(), 0, null(), null_mut(),
         );
         if n <= 0 {
+            log_warn!("string_to_ansi: WideCharToMultiByte failed, using lossy fallback for: {}", s);
             // Fallback: lossy conversion with '?' replacement
             let mut out = Vec::with_capacity(s.len());
             for ch in s.chars() {
@@ -58,6 +62,9 @@ pub(crate) fn string_to_ansi(s: &str) -> Vec<u8> {
             &default_char,
             &mut used,
         );
+        if used > 0 {
+            log_warn!("string_to_ansi: {} characters could not be represented in ANSI, replaced with '?'", used);
+        }
         out
     }
 }
@@ -74,6 +81,7 @@ pub(crate) fn ansi_representable(s: &str) -> bool {
             CP_ACP, 0, w.as_ptr(), w.len() as i32, null_mut(), 0, null(), null_mut(),
         );
         if n <= 0 {
+            log_debug!("ansi_representable: WideCharToMultiByte failed for: {}", s);
             return false;
         }
         let mut out = vec![0u8; n as usize];
@@ -82,7 +90,11 @@ pub(crate) fn ansi_representable(s: &str) -> bool {
             CP_ACP, WC_NO_BEST_FIT_CHARS, w.as_ptr(), w.len() as i32,
             out.as_mut_ptr(), n, null(), &mut used,
         );
-        r > 0 && used == 0
+        let representable = r > 0 && used == 0;
+        if !representable {
+            log_debug!("ansi_representable: string contains non-ANSI characters: {}", s);
+        }
+        representable
     }
 }
 

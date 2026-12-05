@@ -1,0 +1,175 @@
+//! Optional diagnostic logging for the diskdir plugin.
+//!
+//! Enabled by setting the environment variable `DISKDIR_LOG=1` (or any non-empty value).
+//! Logs are written to `%TEMP%\diskdir.log`.
+//!
+//! Usage:
+//! ```rust,ignore
+//! use crate::{log_debug, log_err};
+//!
+//! log_debug!("Opening archive: {}", path);
+//! match File::open(path) {
+//!     Ok(f) => f,
+//!     Err(e) => {
+//!         log_err!("Failed to open {}: {}", path, e);
+//!         return E_EOPEN;
+//!     }
+//! }
+//! ```
+
+use std::env;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Global logger state.
+static LOGGER: LazyLock<Mutex<Option<Logger>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Internal logger that holds the file handle.
+struct Logger {
+    file: std::fs::File,
+}
+
+/// Initialize the logger if `DISKDIR_LOG` env var is set.
+/// Call this once at plugin load (e.g., in `OpenArchive`/`OpenArchiveW`).
+pub(crate) fn init() {
+    let enabled = env::var("DISKDIR_LOG")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+
+    if !enabled {
+        return;
+    }
+
+    let log_path = log_file_path();
+    match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(file) => {
+            let mut logger = LOGGER.lock().unwrap();
+            *logger = Some(Logger { file });
+            // Write session start marker
+            let _ = writeln!(logger.as_mut().unwrap().file, "=== Diskdir plugin session started at {} ===", timestamp());
+            let _ = logger.as_mut().unwrap().file.flush();
+        }
+        Err(e) => {
+            // Silently fail — logging is best-effort
+            eprintln!("diskdir: failed to open log file {}: {}", log_path.display(), e);
+        }
+    }
+}
+
+/// Get the log file path: %TEMP%\diskdir.log (Windows).
+fn log_file_path() -> PathBuf {
+    let temp = env::var("TEMP")
+        .or_else(|_| env::var("TMP"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(temp).join("diskdir.log")
+}
+
+/// Current timestamp as ISO8601-like string with milliseconds.
+fn timestamp() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs();
+    let millis = now.subsec_millis();
+    // Simple format: YYYY-MM-DD HH:MM:SS.mmm
+    let dt = chrono_like::format(secs, millis);
+    dt
+}
+
+/// Write a formatted log line.
+pub(crate) fn write_log(level: &str, target: &str, msg: &str) {
+    let mut logger = LOGGER.lock().unwrap();
+    if let Some(l) = logger.as_mut() {
+        let _ = writeln!(l.file, "{} [{}] {}: {}", timestamp(), level, target, msg);
+        let _ = l.file.flush();
+    }
+}
+
+/// Log an informational message.
+#[macro_export]
+macro_rules! log {
+    ($($arg:tt)*) => {
+        $crate::logging::write_log("INFO", module_path!(), &format!($($arg)*))
+    };
+}
+
+/// Log a debug message (verbose).
+#[macro_export]
+macro_rules! log_debug {
+    ($($arg:tt)*) => {
+        $crate::logging::write_log("DEBUG", module_path!(), &format!($($arg)*))
+    };
+}
+
+/// Log an error with context.
+#[macro_export]
+macro_rules! log_err {
+    ($($arg:tt)*) => {
+        $crate::logging::write_log("ERROR", module_path!(), &format!($($arg)*))
+    };
+}
+
+/// Log a warning.
+#[macro_export]
+macro_rules! log_warn {
+    ($($arg:tt)*) => {
+        $crate::logging::write_log("WARN", module_path!(), &format!($($arg)*))
+    };
+}
+
+/// Simple timestamp formatting without pulling in chrono.
+mod chrono_like {
+    pub fn format(secs: u64, millis: u32) -> String {
+        // Days since 1970-01-01
+        let mut days = secs / 86400;
+        let secs_of_day = secs % 86400;
+
+        // Year/month/day calculation (simplified, good enough for logs)
+        let mut year = 1970;
+        let mut month = 1;
+        let mut day = 1;
+
+        // Approximate: find year
+        while days >= days_in_year(year) {
+            days -= days_in_year(year);
+            year += 1;
+        }
+
+        // Find month
+        let dim = days_in_month(year);
+        for (m, &d) in dim.iter().enumerate() {
+            if days < d {
+                month = m as u32 + 1;
+                day = days + 1;
+                break;
+            }
+            days -= d;
+        }
+
+        let hour = secs_of_day / 3600;
+        let min = (secs_of_day % 3600) / 60;
+        let sec = secs_of_day % 60;
+
+        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", year, month, day, hour, min, sec, millis)
+    }
+
+    fn days_in_year(year: u64) -> u64 {
+        if is_leap(year) { 366 } else { 365 }
+    }
+
+    fn is_leap(year: u64) -> bool {
+        year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    }
+
+    fn days_in_month(year: u64) -> [u64; 12] {
+        let feb = if is_leap(year) { 29 } else { 28 };
+        [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    }
+}

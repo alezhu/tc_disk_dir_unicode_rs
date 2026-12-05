@@ -14,6 +14,7 @@ use std::ptr::{self, addr_of_mut};
 use crate::dos_time::{parse_dos_time, set_file_dos_time_by_path};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 use crate::ffi::*;
+use crate::{log_debug, log_err, log_warn};
 
 /// Strip drive/UNC prefix from a Windows path, returning the relative part.
 /// Handles:
@@ -171,7 +172,10 @@ impl Archive {
                     ansi_to_string(&buf)
                 }))
             }
-            Err(_) => Err(()),
+            Err(e) => {
+                log_err!("read_line: IO error: {}", e);
+                Err(())
+            }
         }
     }
 
@@ -181,7 +185,10 @@ impl Archive {
                 Ok(Some(l)) if l.is_empty() => continue,
                 Ok(Some(l)) => return Ok(l),
                 Ok(None) => return Err(E_END_ARCHIVE),
-                Err(_) => return Err(E_EREAD),
+                Err(_) => {
+                    log_err!("next_line: read error, returning E_EREAD");
+                    return Err(E_EREAD);
+                }
             }
         }
     }
@@ -191,6 +198,7 @@ impl Archive {
         let mut line = self.next_line()?;
 
         if self.src_dir.is_empty() && !line.contains('\t') {
+            log_debug!("next_entry: src_dir line: {}", line);
             self.src_dir = line;
             line = self.next_line()?;
         }
@@ -222,6 +230,7 @@ impl Archive {
             let stripped = strip_drive(&full);
             let prefix_len = full.len() - stripped.len();
             self.src_dir = full[..prefix_len].to_owned();
+            log_debug!("next_entry: determined src_dir={}", self.src_dir);
         }
 
         let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
@@ -232,6 +241,7 @@ impl Archive {
         self.cur_file_time = dos_time;
         self.cur_unp_size = size.unwrap_or(0);
 
+        log_debug!("next_entry: file_name={}, is_dir={}, size={:?}, dos_time={}", file_name, is_dir, size, dos_time);
         Ok(Entry { file_name, is_dir, size, dos_time })
     }
 
@@ -268,6 +278,7 @@ pub(crate) unsafe fn archive_from_handle<'a>(h: Handle) -> Option<&'a mut Archiv
 
 /// Open archive and return handle (0 on error, code in `open_result`).
 pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
+    log_debug!("open: name={}", name);
     match File::open(&name) {
         Ok(f) => {
             let mut reader = BufReader::new(f);
@@ -276,6 +287,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
                     utf8 = true;
                     reader.consume(3);
+                    log_debug!("open: UTF-8 BOM detected");
                 }
             }
             // Peek first few lines to validate format before accepting.
@@ -307,7 +319,8 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                         }
                         lines_read += 1;
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        log_err!("open: read error during format validation: {}", e);
                         *open_result = E_EREAD;
                         return 0;
                     }
@@ -324,6 +337,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 false
             };
             if !has_valid_entry {
+                log_warn!("open: invalid format, first_line={:?}, second_line={:?}", first_line, second_line);
                 *open_result = E_UNKNOWN_FORMAT;
                 return 0;
             }
@@ -340,7 +354,8 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             drop(reader);
             let f2 = match File::open(&name) {
                 Ok(f) => f,
-                Err(_) => {
+                Err(e) => {
+                    log_err!("open: failed to reopen file after validation: {}", e);
                     *open_result = E_EOPEN;
                     return 0;
                 }
@@ -365,9 +380,12 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 process_data: None,
                 process_data_w: None,
             });
-            Box::into_raw(ar) as Handle
+            let handle = Box::into_raw(ar) as Handle;
+            log_debug!("open: success, handle={}", handle);
+            handle
         }
-        Err(_) => {
+        Err(e) => {
+            log_err!("open: failed to open file: {}", e);
             *open_result = E_EOPEN;
             0
         }
@@ -395,6 +413,7 @@ fn validate_entry_line(line: &str) -> bool {
 /// Release handle: free archive state.
 pub(crate) unsafe fn close(h: Handle) {
     if h != 0 && h != -1 {
+        log_debug!("close: handle={}", h);
         drop(Box::from_raw(h as *mut Archive));
     }
 }
@@ -477,7 +496,9 @@ pub(crate) unsafe fn process_file(
     dest_path: Option<String>,
     dest_name: Option<String>,
 ) -> i32 {
+    log_debug!("process_file: operation={}, cur_file_name={}, cur_is_dir={}, cur_unp_size={}", operation, ar.cur_file_name, ar.cur_is_dir, ar.cur_unp_size);
     if operation != PK_EXTRACT && operation != PK_TEST {
+        log_debug!("process_file: operation is PK_SKIP, returning 0");
         return 0; // PK_SKIP
     }
 
@@ -496,30 +517,41 @@ pub(crate) unsafe fn process_file(
             None => trg.push_str(&ar.cur_file_name),
         }
     }
+    log_debug!("process_file: target path={}", trg);
 
     // Directories: just create
     if ar.cur_is_dir {
-        if operation == PK_EXTRACT && fs::create_dir_all(&trg).is_err() {
-            return E_ECREATE;
+        if operation == PK_EXTRACT {
+            if let Err(e) = fs::create_dir_all(&trg) {
+                log_err!("process_file: failed to create directory {}: {}", trg, e);
+                return E_ECREATE;
+            }
         }
         return 0;
     }
 
     // Source file (ask user for new path on failure)
     let mut src_path = format!("{}{}", ar.src_dir, ar.cur_file_name);
+    log_debug!("process_file: source path={}", src_path);
     const MAX_VOLUME_RETRIES: u32 = 3;
     let mut retries = 0;
     let mut src = loop {
         match File::open(&src_path) {
             Ok(f) => break f,
-            Err(_) => {
+            Err(e) => {
+                log_warn!("process_file: failed to open source {}: {}", src_path, e);
                 if retries >= MAX_VOLUME_RETRIES {
+                    log_err!("process_file: max volume retries reached");
                     return E_EOPEN;
                 }
                 retries += 1;
                 match ar.ask_volume(&src_path) {
-                    None => return E_EOPEN,
+                    None => {
+                        log_err!("process_file: user cancelled volume change");
+                        return E_EOPEN;
+                    }
                     Some(new_path) => {
+                        log_debug!("process_file: new source path from user: {}", new_path);
                         src_path = new_path;
                         if let Some(parent) = Path::new(&src_path).parent() {
                             ar.src_dir = parent.to_string_lossy().into_owned();
@@ -536,11 +568,15 @@ pub(crate) unsafe fn process_file(
     // Use temp file: write to *.tmp, rename on success, delete on error/cancel.
     let mut tmp_path = trg.clone();
     tmp_path.push_str(".tmp");
+    log_debug!("process_file: temp path={}", tmp_path);
 
     let mut out = if operation == PK_EXTRACT {
         match create_valid_outfile(&tmp_path) {
             Ok(f) => Some(f),
-            Err(_) => return E_ECREATE,
+            Err(e) => {
+                log_err!("process_file: failed to create temp file {}: {}", tmp_path, e);
+                return E_ECREATE;
+            }
         }
     } else {
         None
@@ -555,11 +591,13 @@ pub(crate) unsafe fn process_file(
 
     let mut buf = vec![0u8; 32768];
     let mut result = 0i32;
+    let mut total_read = 0u64;
     loop {
         let n = match src.read(&mut buf) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => {
+            Err(e) => {
+                log_err!("process_file: read error: {}", e);
                 result = E_EREAD;
                 break;
             }
@@ -567,8 +605,10 @@ pub(crate) unsafe fn process_file(
         if n == 0 {
             break;
         }
+        total_read += n as u64;
         if let Some(o) = out.as_mut() {
-            if o.write_all(&buf[..n]).is_err() {
+            if let Err(e) = o.write_all(&buf[..n]) {
+                log_err!("process_file: write error: {}", e);
                 result = E_EWRITE;
                 break;
             }
@@ -580,11 +620,13 @@ pub(crate) unsafe fn process_file(
                 (ar.process_data.unwrap())(name_a.as_mut_ptr(), n as i32)
             };
             if go == 0 {
+                log_debug!("process_file: user cancelled via progress callback");
                 result = 0; // cancelled by user (like UnRAR.DLL — no error)
                 break;
             }
         }
     }
+    log_debug!("process_file: total bytes read={}", total_read);
 
     // Drop out before filesystem ops (file gets closed)
     drop(out);
@@ -593,15 +635,19 @@ pub(crate) unsafe fn process_file(
         // Set time on temp file
         let _ = set_file_dos_time_by_path(&tmp_path, ar.cur_file_time);
         // Atomic replace (on Windows rename is atomic for same-volume replacement)
-        if fs::rename(&tmp_path, &trg).is_err() {
+        if let Err(e) = fs::rename(&tmp_path, &trg) {
+            log_err!("process_file: failed to rename temp file to target: {}", e);
             result = E_EWRITE;
         }
     }
 
     // On any error or cancel, delete temp file
     if result != 0 || operation != PK_EXTRACT {
-        let _ = fs::remove_file(&tmp_path);
+        if let Err(e) = fs::remove_file(&tmp_path) {
+            log_warn!("process_file: failed to delete temp file {}: {}", tmp_path, e);
+        }
     }
 
+    log_debug!("process_file: result={}", result);
     result
 }

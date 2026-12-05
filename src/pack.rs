@@ -11,6 +11,7 @@ use crate::encoding::{ansi_representable, string_to_ansi, wide};
 use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NOT_SUPPORTED,
 };
+use crate::{log_debug, log_err, log_warn};
 
 /// Escape TAB in filename for diskdir format.
 /// TAB -> \t (TAB is the field separator)
@@ -57,10 +58,18 @@ fn progress(name: &str, size: u64) -> bool {
 
 /// Write item list to text archive. Returns WCX error code.
 pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
+    log_debug!("pack_files: packed={}, src={}, items_count={}", packed, src, items.len());
     if Path::new(packed).exists() {
+        log_warn!("pack_files: archive already exists: {}", packed);
         return E_NOT_SUPPORTED;
     }
-    let Ok(file) = File::create(packed) else { return E_ECREATE };
+    let file = match File::create(packed) {
+        Ok(f) => f,
+        Err(e) => {
+            log_err!("pack_files: failed to create archive {}: {}", packed, e);
+            return E_ECREATE;
+        }
+    };
 
     let mut lines: Vec<String> = Vec::new();
     if !src.is_empty() {
@@ -78,7 +87,13 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         }
         let full = format!("{src}{rel}");
 
-        let Ok(md) = fs::metadata(&full) else { continue };
+        let md = match fs::metadata(&full) {
+            Ok(md) => md,
+            Err(e) => {
+                log_warn!("pack_files: failed to get metadata for {}: {}", full, e);
+                continue;
+            }
+        };
 
         let is_dir = md.is_dir();
         let size = if is_dir { 0 } else { md.len() };
@@ -104,11 +119,14 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
 
         if !progress(&rel, size) {
             run_ok = false;
+            log_debug!("pack_files: user cancelled via progress callback");
         }
     }
+    log_debug!("pack_files: collected {} lines, run_ok={}", lines.len(), run_ok);
 
     // Write: ANSI, but if non-ANSI chars exist — UTF-8 with BOM
     let utf8 = lines.iter().any(|l| !ansi_representable(l));
+    log_debug!("pack_files: encoding={}", if utf8 { "UTF-8" } else { "ANSI" });
     let mut w = BufWriter::new(file);
     let res: io::Result<()> = (|| {
         if utf8 {
@@ -127,9 +145,18 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
 
     // On error or user abort, delete the created archive file
     if res.is_err() || !run_ok {
-        let _ = fs::remove_file(packed);
-        if res.is_err() { E_EWRITE } else { E_EABORTED }
+        if let Err(e) = fs::remove_file(packed) {
+            log_warn!("pack_files: failed to delete archive on error/abort: {}", e);
+        }
+        if let Err(e) = &res {
+            log_err!("pack_files: write error: {}", e);
+            E_EWRITE
+        } else {
+            log_debug!("pack_files: aborted by user");
+            E_EABORTED
+        }
     } else {
+        log_debug!("pack_files: success");
         0
     }
 }
