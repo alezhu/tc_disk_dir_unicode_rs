@@ -66,10 +66,8 @@ fn strip_drive(path: &str) -> &str {
 fn strip_drive_letter_prefix(path: &str) -> Option<&str> {
     if path.len() >= 2 {
         let c = path.as_bytes()[0];
-        if (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') {
-            if path.as_bytes()[1] == b':' {
-                return Some(&path[2..]);
-            }
+        if c.is_ascii_alphabetic() && path.as_bytes()[1] == b':' {
+            return Some(&path[2..]);
         }
     }
     None

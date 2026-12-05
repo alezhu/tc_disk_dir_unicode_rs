@@ -18,7 +18,13 @@ use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTim
 pub(crate) fn pack_dos_time(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16) -> i32 {
     // DOS date: 7 bits year (1980-2107), 4 bits month (1-12), 5 bits day (1-31)
     // DOS time: 5 bits hour (0-23), 6 bits minute (0-59), 5 bits second/2 (0-29, representing 0-58)
-    if y < 1980 || y > 2107 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59 {
+    if !(1980..=2107).contains(&y)
+        || !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || mi > 59
+        || s > 59
+    {
         return -1;
     }
     let date = ((y - 1980) as u32) << 9 | ((mo as u32) << 5) | d as u32;
@@ -38,11 +44,11 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
         y += if y < 80 { 2000 } else { 1900 };
     }
     // DOS time format only supports years 1980-2107 (stored as 0-127)
-    if y < 1980 || y > 2107 {
+    if !(1980..=2107).contains(&y) {
         return -1;
     }
     // Validate month (1-12), day (1-31)
-    if mo < 1 || mo > 12 || d < 1 || d > 31 {
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
         return -1;
     }
     let (mut h, mut mi, mut s) = (0u16, 0u16, 0u16);
