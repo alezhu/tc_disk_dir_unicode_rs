@@ -19,6 +19,11 @@
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
+// This plugin is Windows-only (Total Commander WCX interface). Fail early with
+// a clear message if someone tries to build for a non-Windows target.
+#[cfg(not(target_os = "windows"))]
+compile_error!("tc_disk_dir_unicode is a Windows-only WCX plugin for Total Commander. It requires target_os = \"windows\".");
+
 mod archive;
 mod dos_time;
 mod encoding;
