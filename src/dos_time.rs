@@ -32,6 +32,10 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
     if y < 1900 {
         y += if y < 80 { 2000 } else { 1900 };
     }
+    // DOS time format only supports years 1980-2107 (stored as 0-127)
+    if y < 1980 {
+        return -1;
+    }
     let (mut h, mut mi, mut s) = (0u16, 0u16, 0u16);
     if let Some(t) = time {
         if let Some((hs, rest)) = t.split_once(':') {
@@ -151,5 +155,12 @@ mod tests {
             parse_dos_time(Some("2026.03.04"), None),
             pack_dos_time(2026, 3, 4, 0, 0, 0)
         );
+    }
+
+    #[test]
+    fn year_before_1980_returns_unknown() {
+        // DOS format cannot represent dates before 1980
+        assert_eq!(parse_dos_time(Some("1979.12.31"), Some("23:59.59")), -1);
+        assert_eq!(parse_dos_time(Some("1900.01.01"), None), -1);
     }
 }
