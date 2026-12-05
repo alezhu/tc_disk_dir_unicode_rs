@@ -735,6 +735,9 @@ pub(crate) unsafe fn process_file(
             }
         }
         if show_progress {
+            // WCX tProcessDataProc: Size is the number of bytes processed
+            // since the previous call, so pass this chunk's size (`n`), not
+            // the running `total_read`.
             let go = if let Some(cb) = ar.process_data_w {
                 cb(name_w.as_mut_ptr(), n as i32)
             } else if let Some(cb) = ar.process_data {

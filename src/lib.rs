@@ -11,11 +11,13 @@
 //!
 //! Structure:
 //! - `ffi`      — ABI declarations (structs, constants, callbacks);
+//! - `constants` — implementation constants that are not part of the ABI;
 //! - `exports`  — extern function implementations, pointer marshaling only;
 //! - `archive`  — archive reading, headers, file extraction;
 //! - `pack`     — packing directory into archive;
 //! - `dos_time` — DOS time <-> SYSTEMTIME/FILETIME;
-//! - `encoding` — ANSI/UTF-16/UTF-8 and C-strings.
+//! - `encoding` — ANSI/UTF-16/UTF-8 and C-strings;
+//! - `logging`  — optional diagnostic logging (controlled by `DISKDIR_LOG`).
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 

@@ -50,6 +50,11 @@ pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
 }
 
 /// Packer progress: Unicode callback first, then ANSI. false = abort.
+///
+/// WCX `tProcessDataProc` expects the number of bytes processed since the
+/// previous call. Packing does not stream file contents, so each item is
+/// reported once with its own size (0 for directories), matching the original
+/// DiskDir plugin.
 fn progress(name: &str, size: u64) -> bool {
     let sz = size.min(i32::MAX as u64) as i32;
     let w = PACKER_PROCESS_DATA_W.lock().ok().map(|g| *g).unwrap_or(None);
