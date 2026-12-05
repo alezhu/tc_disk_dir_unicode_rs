@@ -21,11 +21,11 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{OnceLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Global logger state.
-static LOGGER: LazyLock<Mutex<Option<Logger>>> = LazyLock::new(|| Mutex::new(None));
+static LOGGER: OnceLock<Mutex<Option<Logger>>> = OnceLock::new();
 
 /// Whether logging was enabled at init time.
 static LOGGING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -70,7 +70,7 @@ pub(crate) fn init() {
         .open(&log_path)
     {
         Ok(file) => {
-            let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
+            let mut logger = LOGGER.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
             *logger = Some(Logger { file });
             // Write session start marker (only once)
             if let Some(l) = logger.as_mut() {
@@ -93,7 +93,7 @@ pub(crate) fn init() {
 pub(crate) fn reset_for_test() {
     INIT_DONE.store(false, std::sync::atomic::Ordering::Relaxed);
     LOGGING_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut logger) = LOGGER.lock() {
+    if let Ok(mut logger) = LOGGER.get_or_init(|| Mutex::new(None)).lock() {
         *logger = None;
     }
 }
@@ -114,13 +114,12 @@ fn timestamp() -> String {
     let secs = now.as_secs();
     let millis = now.subsec_millis();
     // Simple format: YYYY-MM-DD HH:MM:SS.mmm
-    let dt = chrono_like::format(secs, millis);
-    dt
+    chrono_like::format(secs, millis)
 }
 
 /// Write a formatted log line.
 pub(crate) fn write_log(level: &str, target: &str, msg: &str) {
-    let mut logger = LOGGER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut logger = LOGGER.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
     if let Some(l) = logger.as_mut() {
         let _ = writeln!(l.file, "{} [{}] {}: {}", timestamp(), level, target, msg);
         let _ = l.file.flush();
