@@ -379,7 +379,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 *open_result = E_UNKNOWN_FORMAT;
                 return 0;
             }
-            // Rewind reader to beginning (after BOM if present)
+            // Reopen file to reset position after format validation
             drop(reader);
             let f2 = match File::open(&name) {
                 Ok(f) => f,
@@ -391,8 +391,11 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             };
             let mut reader2 = BufReader::new(f2);
             if utf8 {
-                let _ = reader2.fill_buf(); // consume BOM
-                reader2.consume(UTF8_BOM.len());
+                if let Ok(buf) = reader2.fill_buf() {
+                    if buf.starts_with(&UTF8_BOM) && buf.len() >= UTF8_BOM.len() {
+                        reader2.consume(UTF8_BOM.len());
+                    }
+                }
             }
             let ar = Archive {
                 name,
