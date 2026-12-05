@@ -58,12 +58,16 @@ fn strip_drive(path: &str) -> &str {
 }
 
 /// Strip "X:\" or "X:" prefix (X = A-Z, a-z).
+/// Returns the rest of the path including any leading backslash.
+/// Examples:
+///   "C:\path" -> "\path"
+///   "C:path"  -> "path"
 fn strip_drive_letter_prefix(path: &str) -> Option<&str> {
     if path.len() >= 2 {
         let c = path.as_bytes()[0];
         if (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') {
             if path.as_bytes()[1] == b':' {
-                return Some(path[2..].strip_prefix('\\').unwrap_or(&path[2..]));
+                return Some(&path[2..]);
             }
         }
     }
@@ -71,25 +75,34 @@ fn strip_drive_letter_prefix(path: &str) -> Option<&str> {
 }
 
 /// Find the end of UNC root "server\share\" -> return rest after it with leading backslash.
+/// Examples:
+///   "server\share\path" -> "\path"
+///   "server\share\" -> "\"
+///   "server\share" -> ""
 fn find_unc_root_end(path: &str) -> &str {
     let mut parts = path.split('\\');
-    parts.next(); // server
-    parts.next(); // share
-    // Return the rest joined with backslash, prefixed with backslash if there's more
-    let rest: Vec<&str> = parts.collect();
-    if rest.is_empty() {
-        path
+    let server = parts.next(); // server
+    let share = parts.next(); // share
+
+    // If we don't have both server and share, return empty (malformed UNC)
+    let (Some(server), Some(share)) = (server, share) else {
+        return "";
+    };
+
+    let server_len = server.len();
+    let share_len = share.len();
+    let prefix_len = server_len + 1 + share_len; // server + \ + share
+
+    // Check if there's a trailing backslash after share
+    if prefix_len < path.len() && path.as_bytes()[prefix_len] == b'\\' {
+        // There's a backslash after share - return everything from that backslash onward
+        &path[prefix_len..]
+    } else if prefix_len == path.len() {
+        // Exactly "server\share" with no trailing backslash - return empty
+        ""
     } else {
-        // We need to return a slice of the original string, not a new string
-        // Find the position after "server\share\"
-        let server_len = path.split('\\').next().map_or(0, |s| s.len());
-        let share_len = path[server_len + 1..].split('\\').next().map_or(0, |s| s.len());
-        let prefix_len = server_len + 1 + share_len + 1; // server + \ + share + \
-        if prefix_len <= path.len() {
-            &path[prefix_len..]
-        } else {
-            path
-        }
+        // Malformed or no share part - return empty
+        ""
     }
 }
 
@@ -729,7 +742,7 @@ pub(crate) unsafe fn process_file(
 
 #[cfg(test)]
 mod tests {
-    use super::unescape_filename;
+    use super::{unescape_filename, strip_drive, find_unc_root_end, strip_drive_letter_prefix};
 
     #[test]
     fn test_unescape_filename_tab() {
@@ -790,5 +803,117 @@ mod tests {
         // Unknown escape sequences like \x should pass through as literal backslash + x
         assert_eq!(unescape_filename(r"test\x"), r"test\x");
         assert_eq!(unescape_filename(r"test\y"), r"test\y");
+    }
+
+    // --- strip_drive tests ---
+
+    #[test]
+    fn test_strip_drive_letter_with_backslash() {
+        // "C:\path" -> "\path"
+        assert_eq!(strip_drive(r"C:\path"), r"\path");
+    }
+
+    #[test]
+    fn test_strip_drive_letter_without_backslash() {
+        // "C:path" -> "path"
+        assert_eq!(strip_drive(r"C:path"), "path");
+    }
+
+    #[test]
+    fn test_strip_drive_letter_lowercase() {
+        // "d:\folder" -> "\folder"
+        assert_eq!(strip_drive(r"d:\folder"), r"\folder");
+    }
+
+    #[test]
+    fn test_strip_drive_unc_with_path() {
+        // "\\server\share\path" -> "\path"
+        assert_eq!(strip_drive(r"\\server\share\path"), r"\path");
+    }
+
+    #[test]
+    fn test_strip_drive_unc_root_only() {
+        // "\\server\share" -> "" (edge case: no path after share)
+        assert_eq!(strip_drive(r"\\server\share"), "");
+    }
+
+    #[test]
+    fn test_strip_drive_unc_root_with_trailing_backslash() {
+        // "\\server\share\" -> "\"
+        assert_eq!(strip_drive(r"\\server\share\"), r"\");
+    }
+
+    #[test]
+    fn test_strip_drive_extended_letter() {
+        // "\\?\C:\path" -> "\path"
+        assert_eq!(strip_drive(r"\\?\C:\path"), r"\path");
+    }
+
+    #[test]
+    fn test_strip_drive_extended_unc() {
+        // "\\?\UNC\server\share\path" -> "\path"
+        assert_eq!(strip_drive(r"\\?\UNC\server\share\path"), r"\path");
+    }
+
+    #[test]
+    fn test_strip_drive_extended_unc_root_only() {
+        // "\\?\UNC\server\share" -> ""
+        assert_eq!(strip_drive(r"\\?\UNC\server\share"), "");
+    }
+
+    #[test]
+    fn test_strip_drive_no_prefix() {
+        // "relative\path" -> "relative\path"
+        assert_eq!(strip_drive(r"relative\path"), r"relative\path");
+    }
+
+    #[test]
+    fn test_strip_drive_empty() {
+        assert_eq!(strip_drive(""), "");
+    }
+
+    // --- find_unc_root_end tests ---
+
+    #[test]
+    fn test_find_unc_root_end_with_path() {
+        // "server\share\path" -> "\path"
+        assert_eq!(find_unc_root_end(r"server\share\path"), r"\path");
+    }
+
+    #[test]
+    fn test_find_unc_root_end_root_only() {
+        // "server\share" -> ""
+        assert_eq!(find_unc_root_end(r"server\share"), "");
+    }
+
+    #[test]
+    fn test_find_unc_root_end_with_trailing_backslash() {
+        // "server\share\" -> "\"
+        assert_eq!(find_unc_root_end(r"server\share\"), r"\");
+    }
+
+    #[test]
+    fn test_find_unc_root_end_malformed_no_share() {
+        // "server" -> ""
+        assert_eq!(find_unc_root_end("server"), "");
+    }
+
+    // --- strip_drive_letter_prefix tests ---
+
+    #[test]
+    fn test_strip_drive_letter_prefix_with_backslash() {
+        assert_eq!(strip_drive_letter_prefix(r"C:\path"), Some(r"\path"));
+    }
+
+    #[test]
+    fn test_strip_drive_letter_prefix_without_backslash() {
+        assert_eq!(strip_drive_letter_prefix(r"C:path"), Some("path"));
+    }
+
+    #[test]
+    fn test_strip_drive_letter_prefix_invalid() {
+        assert_eq!(strip_drive_letter_prefix(r"1:\path"), None);
+        assert_eq!(strip_drive_letter_prefix(r"path"), None);
+        assert_eq!(strip_drive_letter_prefix(r"C"), None);
     }
 }
