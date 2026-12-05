@@ -10,6 +10,7 @@ use crate::dos_time::local_systemtime_from_filetime;
 use crate::encoding::{ansi_representable, string_to_ansi, wide};
 use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NOT_SUPPORTED,
+    UTF8_BOM,
 };
 use crate::{log_debug, log_err, log_warn};
 
@@ -130,7 +131,7 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     let mut w = BufWriter::new(file);
     let res: io::Result<()> = (|| {
         if utf8 {
-            w.write_all(&[0xEF, 0xBB, 0xBF])?;
+            w.write_all(&UTF8_BOM)?;
         }
         for l in &lines {
             if utf8 {

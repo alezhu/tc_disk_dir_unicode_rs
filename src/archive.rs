@@ -13,7 +13,7 @@ use std::ptr::{self, addr_of_mut};
 
 use crate::dos_time::{parse_dos_time, set_file_dos_time_by_path};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
-use crate::ffi::*;
+use crate::ffi::{MAX_PATH_ANSI, MAX_PATH_WIDE, CHUNK_SIZE, UTF8_BOM, *};
 use crate::{log_debug, log_err, log_warn};
 
 /// Strip drive/UNC prefix from a Windows path, returning the relative part.
@@ -243,14 +243,14 @@ impl Archive {
     /// Ask TC for a new source file location (ANSI or Unicode callback).
     unsafe fn ask_volume(&self, path: &str) -> Option<String> {
         if let Some(cb) = self.change_vol_w {
-            let mut buf = [0u16; 1024];
+            let mut buf = [0u16; MAX_PATH_WIDE];
             copy_wide(buf.as_mut_ptr(), buf.len(), path);
             if cb(buf.as_mut_ptr(), PK_VOL_ASK) == 0 {
                 return None;
             }
             Some(wstr(buf.as_ptr()))
         } else if let Some(cb) = self.change_vol {
-            let mut buf = [0u8; 260];
+            let mut buf = [0u8; MAX_PATH_ANSI];
             copy_ansi(buf.as_mut_ptr(), buf.len(), path);
             if cb(buf.as_mut_ptr(), PK_VOL_ASK) == 0 {
                 return None;
@@ -279,7 +279,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             let mut reader = BufReader::new(f);
             let mut utf8 = false;
             if let Ok(b) = reader.fill_buf() {
-                if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                if b.starts_with(&UTF8_BOM) {
                     utf8 = true;
                     reader.consume(3);
                     log_debug!("open: UTF-8 BOM detected");
@@ -358,7 +358,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             let mut reader2 = BufReader::new(f2);
             if utf8 {
                 let _ = reader2.fill_buf(); // consume BOM
-                let _ = reader2.consume(3);
+                reader2.consume(UTF8_BOM.len());
             }
             let ar = Box::new(Archive {
                 name,
@@ -421,8 +421,8 @@ fn size_parts(size: Option<u64>) -> (i32, i32) {
 
 pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entry) {
     ptr::write_bytes(data, 0, 1);
-    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, 260, arc_name);
-    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, 260, &e.file_name);
+    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, MAX_PATH_ANSI, arc_name);
+    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, MAX_PATH_ANSI, &e.file_name);
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -436,8 +436,8 @@ pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: 
     // Don't touch reserved (and comment fields): their size in TC header doesn't depend on us.
     let head = std::mem::offset_of!(HeaderDataEx, reserved);
     ptr::write_bytes(data as *mut u8, 0, head);
-    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, 1024, arc_name);
-    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, 1024, &e.file_name);
+    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, MAX_PATH_WIDE, arc_name);
+    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, MAX_PATH_WIDE, &e.file_name);
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -453,8 +453,8 @@ pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, 
     // Don't touch Reserved: its size in TC header doesn't depend on us.
     let head = std::mem::offset_of!(HeaderDataExW, reserved);
     ptr::write_bytes(data as *mut u8, 0, head);
-    copy_wide(addr_of_mut!((*data).arc_name) as *mut u16, 1024, arc_name);
-    copy_wide(addr_of_mut!((*data).file_name) as *mut u16, 1024, &e.file_name);
+    copy_wide(addr_of_mut!((*data).arc_name) as *mut u16, MAX_PATH_WIDE, arc_name);
+    copy_wide(addr_of_mut!((*data).file_name) as *mut u16, MAX_PATH_WIDE, &e.file_name);
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -581,7 +581,7 @@ pub(crate) unsafe fn process_file(
     let show_progress =
         ar.cur.size.unwrap_or(0) > 0 && (ar.process_data_w.is_some() || ar.process_data.is_some());
 
-    let mut buf = vec![0u8; 32768];
+    let mut buf = vec![0u8; CHUNK_SIZE];
     let mut result = 0i32;
     let mut total_read = 0u64;
     loop {

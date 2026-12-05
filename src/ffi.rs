@@ -9,6 +9,15 @@ pub type Handle = isize;
 
 // -------------------------------------------------------- WCX error codes
 
+/// Maximum path length for ANSI strings (MAX_PATH = 260).
+pub const MAX_PATH_ANSI: usize = 260;
+/// Maximum path length for Unicode/Wide strings (used by TC for extended headers).
+pub const MAX_PATH_WIDE: usize = 1024;
+/// Default I/O chunk size for file operations (32 KiB).
+pub const CHUNK_SIZE: usize = 32768;
+/// UTF-8 Byte Order Mark (BOM): EF BB BF.
+pub const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
 pub const E_END_ARCHIVE: i32 = 10;
 pub const E_NO_MEMORY: i32 = 11;
 pub const E_BAD_DATA: i32 = 12;
@@ -57,8 +66,8 @@ pub type ProcessDataProcW = unsafe extern "system" fn(file_name: *mut u16, size:
 
 #[repr(C, packed(1))]
 pub struct HeaderData {
-    pub(crate) arc_name: [u8; 260],
-    pub(crate) file_name: [u8; 260],
+    pub(crate) arc_name: [u8; MAX_PATH_ANSI],
+    pub(crate) file_name: [u8; MAX_PATH_ANSI],
     pub(crate) flags: i32,
     pub(crate) pack_size: i32,
     pub(crate) unp_size: i32,
@@ -76,8 +85,8 @@ pub struct HeaderData {
 
 #[repr(C, packed(1))]
 pub struct HeaderDataEx {
-    pub(crate) arc_name: [u8; 1024],
-    pub(crate) file_name: [u8; 1024],
+    pub(crate) arc_name: [u8; MAX_PATH_WIDE],
+    pub(crate) file_name: [u8; MAX_PATH_WIDE],
     pub(crate) flags: i32,
     pub(crate) pack_size: i32,
     pub(crate) pack_size_high: i32,
@@ -93,13 +102,13 @@ pub struct HeaderDataEx {
     pub(crate) cmt_buf_size: i32,
     pub(crate) cmt_size: i32,
     pub(crate) cmt_state: i32,
-    pub(crate) reserved: [u8; 1024],
+    pub(crate) reserved: [u8; MAX_PATH_WIDE],
 }
 
 #[repr(C, packed(1))]
 pub struct HeaderDataExW {
-    pub(crate) arc_name: [u16; 1024],
-    pub(crate) file_name: [u16; 1024],
+    pub(crate) arc_name: [u16; MAX_PATH_WIDE],
+    pub(crate) file_name: [u16; MAX_PATH_WIDE],
     pub(crate) flags: i32,
     pub(crate) pack_size: i32,
     pub(crate) pack_size_high: i32,
@@ -115,7 +124,7 @@ pub struct HeaderDataExW {
     pub(crate) cmt_buf_size: i32,
     pub(crate) cmt_size: i32,
     pub(crate) cmt_state: i32,
-    pub(crate) reserved: [u8; 1024],
+    pub(crate) reserved: [u8; MAX_PATH_WIDE],
 }
 
 #[repr(C, packed(1))]
