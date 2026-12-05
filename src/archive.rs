@@ -15,6 +15,81 @@ use crate::dos_time::{parse_dos_time, set_file_dos_time_by_path};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 use crate::ffi::*;
 
+/// Strip drive/UNC prefix from a Windows path, returning the relative part.
+/// Handles:
+///   - "C:\path" -> "\path"
+///   - "C:path"  -> "path" (relative to current dir on C:)
+///   - "\\server\share\path" -> "\path"
+///   - "\\?\C:\path" -> "\path"
+///   - "\\?\UNC\server\share\path" -> "\path"
+fn strip_drive(path: &str) -> &str {
+    let p = path;
+    // Extended-length prefix: \\?\ or \\.\
+    if let Some(rest) = p.strip_prefix(r"\\?\") {
+        // \\?\C:\... or \\?\UNC\server\share\...
+        if let Some(rest) = rest.strip_prefix("UNC\\") {
+            return find_unc_root_end(rest);
+        } else if let Some(rest) = strip_drive_letter_prefix(rest) {
+            return rest;
+        }
+        return rest;
+    }
+    if let Some(rest) = p.strip_prefix(r"\\.\") {
+        if let Some(rest) = rest.strip_prefix("UNC\\") {
+            return find_unc_root_end(rest);
+        } else if let Some(rest) = strip_drive_letter_prefix(rest) {
+            return rest;
+        }
+        return rest;
+    }
+    // UNC path: \\server\share\...
+    if let Some(rest) = p.strip_prefix(r"\\") {
+        return find_unc_root_end(rest);
+    }
+    // Drive letter: C:\ or C:
+    if let Some(rest) = strip_drive_letter_prefix(p) {
+        return rest;
+    }
+    // No recognized prefix
+    p
+}
+
+/// Strip "X:\" or "X:" prefix (X = A-Z, a-z).
+fn strip_drive_letter_prefix(path: &str) -> Option<&str> {
+    if path.len() >= 2 {
+        let c = path.as_bytes()[0];
+        if (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') {
+            if path.as_bytes()[1] == b':' {
+                return Some(path[2..].strip_prefix('\\').unwrap_or(&path[2..]));
+            }
+        }
+    }
+    None
+}
+
+/// Find the end of UNC root "server\share\" -> return rest after it with leading backslash.
+fn find_unc_root_end(path: &str) -> &str {
+    let mut parts = path.split('\\');
+    parts.next(); // server
+    parts.next(); // share
+    // Return the rest joined with backslash, prefixed with backslash if there's more
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() {
+        path
+    } else {
+        // We need to return a slice of the original string, not a new string
+        // Find the position after "server\share\"
+        let server_len = path.split('\\').next().map_or(0, |s| s.len());
+        let share_len = path[server_len + 1..].split('\\').next().map_or(0, |s| s.len());
+        let prefix_len = server_len + 1 + share_len + 1; // server + \ + share + \
+        if prefix_len <= path.len() {
+            &path[prefix_len..]
+        } else {
+            path
+        }
+    }
+}
+
 /// A single parsed archive entry.
 pub(crate) struct Entry {
     pub(crate) file_name: String,
@@ -117,14 +192,14 @@ impl Archive {
             name.to_owned()
         };
 
-        // "C:\dir\f" -> "dir\f" (skip ':' and the following character)
-        let file_name: String = match full.find(':') {
-            Some(i) => full[i + 1..].chars().skip(1).collect(),
-            None => full.clone(),
-        };
+        // Strip drive/UNC prefix to get relative file_name
+        let file_name = strip_drive(&full).to_owned();
 
+        // Determine src_dir from the first entry's full path
         if self.src_dir.is_empty() {
-            self.src_dir = full.chars().take(3).collect();
+            let stripped = strip_drive(&full);
+            let prefix_len = full.len() - stripped.len();
+            self.src_dir = full[..prefix_len].to_owned();
         }
 
         let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
