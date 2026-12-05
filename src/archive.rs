@@ -122,7 +122,29 @@ pub(crate) struct Entry {
     pub(crate) dos_time: i32,
 }
 
-/// Open archive state; the address of this struct is the `Handle`.
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+/// Opaque handle registry key.
+type HandleKey = usize;
+
+/// Global handle registry: maps handle keys to Archive instances.
+static HANDLE_REGISTRY: OnceLock<Mutex<HashMap<HandleKey, Archive>>> = OnceLock::new();
+
+/// Next handle key counter.
+static NEXT_HANDLE_KEY: OnceLock<std::sync::atomic::AtomicUsize> = OnceLock::new();
+
+/// Get or initialize the handle registry.
+fn registry() -> &'static Mutex<HashMap<HandleKey, Archive>> {
+    HANDLE_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Get or initialize the next handle key counter.
+fn next_handle_key() -> &'static std::sync::atomic::AtomicUsize {
+    NEXT_HANDLE_KEY.get_or_init(|| std::sync::atomic::AtomicUsize::new(1))
+}
+
+/// Open archive state; stored in the handle registry.
 pub(crate) struct Archive {
     name: String,
     reader: BufReader<File>,
@@ -264,13 +286,20 @@ impl Archive {
     }
 }
 
-/// Get `Archive` from the handle returned to Total Commander.
-pub(crate) unsafe fn archive_from_handle<'a>(h: Handle) -> Option<&'a mut Archive> {
-    if h == 0 || h == -1 {
-        None
-    } else {
-        Some(&mut *(h as *mut Archive))
+/// Execute a closure with the Archive for the given handle, if valid.
+/// This avoids returning a lock guard directly, using a closure instead.
+pub(crate) fn with_archive<F, R>(h: Handle, f: F) -> Option<R>
+where
+    F: FnOnce(&mut Archive) -> R,
+{
+    if h <= 0 {
+        return None;
     }
+    let key = h as HandleKey;
+    let reg = registry();
+    let mut guard = reg.lock().ok()?;
+    let archive = guard.get_mut(&key)?;
+    Some(f(archive))
 }
 
 /// Open archive and return handle (0 on error, code in `open_result`).
@@ -339,15 +368,6 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 return 0;
             }
             // Rewind reader to beginning (after BOM if present)
-            // Since we consumed from the reader, we need to recreate it.
-            // Simpler: just use the same reader (already positioned after the peeked lines).
-            // But Archive::next_entry expects to read from the start. We'll let it re-read.
-            // To avoid re-reading, we can just keep the reader as-is; next_entry will continue from here.
-            // However, next_entry has logic to handle optional src_dir line. That logic expects to read from start.
-            // Best: rewind by dropping and reopening, or just accept that we pre-read some lines.
-            // For simplicity, we'll keep the reader at current position and adjust Archive to handle pre-read lines.
-            // Actually, the simplest approach: don't pre-read, just validate the first entry line in next_entry.
-            // But we already read lines... Let me rewind by creating a new reader.
             drop(reader);
             let f2 = match File::open(&name) {
                 Ok(f) => f,
@@ -362,7 +382,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 let _ = reader2.fill_buf(); // consume BOM
                 reader2.consume(UTF8_BOM.len());
             }
-            let ar = Box::new(Archive {
+            let ar = Archive {
                 name,
                 reader: reader2,
                 utf8,
@@ -373,8 +393,11 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 change_vol_w: None,
                 process_data: None,
                 process_data_w: None,
-            });
-            let handle = Box::into_raw(ar) as Handle;
+            };
+            // Generate a new handle key and store in registry
+            let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let handle = key as Handle;
+            registry().lock().unwrap().insert(key, ar);
             log_debug!("open: success, handle={}", handle);
             handle
         }
@@ -405,10 +428,16 @@ fn validate_entry_line(line: &str) -> bool {
 }
 
 /// Release handle: free archive state.
-pub(crate) unsafe fn close(h: Handle) {
-    if h != 0 && h != -1 {
+pub(crate) fn close(h: Handle) {
+    if h <= 0 {
+        return;
+    }
+    let key = h as HandleKey;
+    let mut reg = registry().lock().unwrap();
+    if reg.remove(&key).is_some() {
         log_debug!("close: handle={}", h);
-        drop(Box::from_raw(h as *mut Archive));
+    } else {
+        log_warn!("close: invalid or already closed handle={}", h);
     }
 }
 

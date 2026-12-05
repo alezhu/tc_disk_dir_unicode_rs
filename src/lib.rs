@@ -108,7 +108,7 @@ mod integration_tests {
         println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
 
         // Close the archive
-        unsafe { close(handle); }
+        close(handle);
         println!("Archive closed.");
 
         // Check log file
@@ -202,7 +202,7 @@ mod integration_tests {
         println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
 
         // Close the archive
-        unsafe { close(handle); }
+        close(handle);
         println!("Archive closed.");
 
         // Check log file - should NOT exist

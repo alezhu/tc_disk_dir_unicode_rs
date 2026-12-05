@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
 
 use crate::archive::{
-    archive_from_handle, close, fill_header, fill_header_ex, fill_header_ex_w, open, process_file,
+    close, fill_header, fill_header_ex, fill_header_ex_w, open, process_file, with_archive,
 };
 use crate::encoding::{ansi_list, cstr, opt_cstr, opt_wstr, wide, wide_list, wstr};
 use crate::ffi::*;
@@ -41,24 +41,26 @@ pub unsafe extern "system" fn CloseArchive(h: Handle) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "system" fn ReadHeader(h: Handle, data: *mut HeaderData) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
-    let e = match ar.next_entry() {
-        Ok(e) => e,
-        Err(c) => return c,
-    };
-    fill_header(data, ar.name(), &e);
-    0
+    with_archive(h, |ar| {
+        let e = match ar.next_entry() {
+            Ok(e) => e,
+            Err(c) => return c,
+        };
+        fill_header(data, ar.name(), &e);
+        0
+    }).unwrap_or(E_BAD_ARCHIVE)
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn ReadHeaderEx(h: Handle, data: *mut HeaderDataEx) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
-    let e = match ar.next_entry() {
-        Ok(e) => e,
-        Err(c) => return c,
-    };
-    fill_header_ex(data, ar.name(), &e);
-    0
+    with_archive(h, |ar| {
+        let e = match ar.next_entry() {
+            Ok(e) => e,
+            Err(c) => return c,
+        };
+        fill_header_ex(data, ar.name(), &e);
+        0
+    }).unwrap_or(E_BAD_ARCHIVE)
 }
 
 #[no_mangle]
@@ -68,15 +70,16 @@ pub unsafe extern "system" fn ProcessFile(
     dest_path: *const u8,
     dest_name: *const u8,
 ) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
-    process_file(ar, operation, opt_cstr(dest_path), opt_cstr(dest_name))
+    with_archive(h, |ar| {
+        process_file(ar, operation, opt_cstr(dest_path), opt_cstr(dest_name))
+    }).unwrap_or(E_BAD_ARCHIVE)
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn SetChangeVolProc(h: Handle, proc_: Option<ChangeVolProc>) -> i32 {
-    if let Some(ar) = archive_from_handle(h) {
+    with_archive(h, |ar| {
         ar.set_change_vol(proc_);
-    }
+    });
     0
 }
 
@@ -84,8 +87,10 @@ pub unsafe extern "system" fn SetChangeVolProc(h: Handle, proc_: Option<ChangeVo
 pub unsafe extern "system" fn SetProcessDataProc(h: Handle, proc_: Option<ProcessDataProc>) -> i32 {
     if h == -1 {
         pack::set_process_data(proc_);
-    } else if let Some(ar) = archive_from_handle(h) {
-        ar.set_process_data(proc_);
+    } else {
+        with_archive(h, |ar| {
+            ar.set_process_data(proc_);
+        });
     }
     0
 }
@@ -125,13 +130,14 @@ pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handl
 
 #[no_mangle]
 pub unsafe extern "system" fn ReadHeaderExW(h: Handle, data: *mut HeaderDataExW) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
-    let e = match ar.next_entry() {
-        Ok(e) => e,
-        Err(c) => return c,
-    };
-    fill_header_ex_w(data, ar.name(), &e);
-    0
+    with_archive(h, |ar| {
+        let e = match ar.next_entry() {
+            Ok(e) => e,
+            Err(c) => return c,
+        };
+        fill_header_ex_w(data, ar.name(), &e);
+        0
+    }).unwrap_or(E_BAD_ARCHIVE)
 }
 
 #[no_mangle]
@@ -141,15 +147,16 @@ pub unsafe extern "system" fn ProcessFileW(
     dest_path: *const u16,
     dest_name: *const u16,
 ) -> i32 {
-    let Some(ar) = archive_from_handle(h) else { return E_BAD_ARCHIVE };
-    process_file(ar, operation, opt_wstr(dest_path), opt_wstr(dest_name))
+    with_archive(h, |ar| {
+        process_file(ar, operation, opt_wstr(dest_path), opt_wstr(dest_name))
+    }).unwrap_or(E_BAD_ARCHIVE)
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn SetChangeVolProcW(h: Handle, proc_: Option<ChangeVolProcW>) -> i32 {
-    if let Some(ar) = archive_from_handle(h) {
+    with_archive(h, |ar| {
         ar.set_change_vol_w(proc_);
-    }
+    });
     0
 }
 
@@ -160,8 +167,10 @@ pub unsafe extern "system" fn SetProcessDataProcW(
 ) -> i32 {
     if h == -1 {
         pack::set_process_data_w(proc_);
-    } else if let Some(ar) = archive_from_handle(h) {
-        ar.set_process_data_w(proc_);
+    } else {
+        with_archive(h, |ar| {
+            ar.set_process_data_w(proc_);
+        });
     }
     0
 }
