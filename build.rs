@@ -6,8 +6,10 @@ fn main() {
     if arch == "x86" && env == "msvc" {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let path = std::path::Path::new(&dir).join("diskdir.def");
-        // Use canonical path with forward slashes; no quotes needed (no spaces in path)
-        let path_str = path.canonicalize().unwrap().to_string_lossy().replace('\\', "/");
+        // CARGO_MANIFEST_DIR is already absolute. rustc passes each link-arg as
+        // a single command-line argument, so paths with spaces work as-is;
+        // adding quotes here would reach link.exe literally and break /DEF.
+        let path_str = path.to_string_lossy().replace('\\', "/");
         println!("cargo:rustc-link-arg-cdylib=/DEF:{path_str}");
     }
 }
