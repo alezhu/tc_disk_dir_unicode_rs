@@ -107,8 +107,12 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         }
         w.flush()
     })();
-    if res.is_err() {
-        return E_EWRITE;
+
+    // On error or user abort, delete the created archive file
+    if res.is_err() || !run_ok {
+        let _ = fs::remove_file(packed);
+        if res.is_err() { E_EWRITE } else { E_EABORTED }
+    } else {
+        0
     }
-    if run_ok { 0 } else { E_EABORTED }
 }
