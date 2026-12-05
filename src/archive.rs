@@ -256,9 +256,81 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                     reader.consume(3);
                 }
             }
+            // Peek first few lines to validate format before accepting.
+            // Format: optional first line without TAB (src_dir), then lines with TAB-separated fields.
+            let mut first_line = String::new();
+            let mut second_line = String::new();
+            let mut lines_read = 0;
+            let mut buf = Vec::new();
+            while lines_read < 2 {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) => break, // EOF
+                    Ok(_) => {
+                        while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
+                            buf.pop();
+                        }
+                        if buf.is_empty() {
+                            continue; // skip empty lines
+                        }
+                        let line = if utf8 {
+                            String::from_utf8_lossy(&buf).into_owned()
+                        } else {
+                            ansi_to_string(&buf)
+                        };
+                        if lines_read == 0 {
+                            first_line = line;
+                        } else {
+                            second_line = line;
+                        }
+                        lines_read += 1;
+                    }
+                    Err(_) => {
+                        *open_result = E_EREAD;
+                        return 0;
+                    }
+                }
+            }
+            // Validate: if first line has no TAB, it's optional src_dir, so second line must have TAB.
+            // If first line has TAB, it's the first entry.
+            // In either case, we need at least one line with TAB and >= 2 fields (name + size).
+            let has_valid_entry = if first_line.contains('\t') {
+                validate_entry_line(&first_line)
+            } else if !second_line.is_empty() {
+                validate_entry_line(&second_line)
+            } else {
+                false
+            };
+            if !has_valid_entry {
+                *open_result = E_UNKNOWN_FORMAT;
+                return 0;
+            }
+            // Rewind reader to beginning (after BOM if present)
+            // Since we consumed from the reader, we need to recreate it.
+            // Simpler: just use the same reader (already positioned after the peeked lines).
+            // But Archive::next_entry expects to read from the start. We'll let it re-read.
+            // To avoid re-reading, we can just keep the reader as-is; next_entry will continue from here.
+            // However, next_entry has logic to handle optional src_dir line. That logic expects to read from start.
+            // Best: rewind by dropping and reopening, or just accept that we pre-read some lines.
+            // For simplicity, we'll keep the reader at current position and adjust Archive to handle pre-read lines.
+            // Actually, the simplest approach: don't pre-read, just validate the first entry line in next_entry.
+            // But we already read lines... Let me rewind by creating a new reader.
+            drop(reader);
+            let f2 = match File::open(&name) {
+                Ok(f) => f,
+                Err(_) => {
+                    *open_result = E_EOPEN;
+                    return 0;
+                }
+            };
+            let mut reader2 = BufReader::new(f2);
+            if utf8 {
+                let _ = reader2.fill_buf(); // consume BOM
+                let _ = reader2.consume(3);
+            }
             let ar = Box::new(Archive {
                 name,
-                reader,
+                reader: reader2,
                 utf8,
                 src_dir: String::new(),
                 last_cur_dir: String::new(),
@@ -278,6 +350,24 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             0
         }
     }
+}
+
+/// Validate that a line looks like a diskdir entry: name<TAB>size<TAB>date<TAB>time
+fn validate_entry_line(line: &str) -> bool {
+    let mut fields = line.split('\t');
+    let name = fields.next().unwrap_or("");
+    let size = fields.next().unwrap_or("");
+    // At minimum: name and size must be present
+    if name.is_empty() || size.is_empty() {
+        return false;
+    }
+    // Size should be a number (or empty for dirs)
+    if !size.trim().is_empty() && size.trim().parse::<u64>().is_err() {
+        return false;
+    }
+    // Date and time are optional in archive format, but if present should be parseable
+    // (parse_dos_time handles None gracefully)
+    true
 }
 
 /// Release handle: free archive state.
