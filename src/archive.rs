@@ -303,7 +303,7 @@ pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entr
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
-    let sz = e.size.and_then(|s| i32::try_from(s).ok()).unwrap_or(-1);
+    let sz = e.size.map(|s| s.min(i32::MAX as u64) as i32).unwrap_or(-1);
     (*data).unp_size = sz;
     (*data).pack_size = sz;
     (*data).file_time = e.dos_time;
