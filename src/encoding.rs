@@ -35,11 +35,28 @@ pub(crate) fn string_to_ansi(s: &str) -> Vec<u8> {
             CP_ACP, 0, w.as_ptr(), w.len() as i32, null_mut(), 0, null(), null_mut(),
         );
         if n <= 0 {
-            return s.as_bytes().to_vec();
+            // Fallback: lossy conversion with '?' replacement
+            let mut out = Vec::with_capacity(s.len());
+            for ch in s.chars() {
+                out.push(match ch as u32 {
+                    0x0000..=0x007F => ch as u8,
+                    _ => b'?',
+                });
+            }
+            return out;
         }
         let mut out = vec![0u8; n as usize];
+        let mut used: i32 = 0;
+        let default_char = b'?';
         WideCharToMultiByte(
-            CP_ACP, 0, w.as_ptr(), w.len() as i32, out.as_mut_ptr(), n, null(), null_mut(),
+            CP_ACP,
+            0,
+            w.as_ptr(),
+            w.len() as i32,
+            out.as_mut_ptr(),
+            n,
+            &default_char,
+            &mut used,
         );
         out
     }
