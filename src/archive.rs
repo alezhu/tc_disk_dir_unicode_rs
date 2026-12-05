@@ -424,15 +424,17 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
 }
 
 /// Validate that a line looks like a diskdir entry: name<TAB>size<TAB>date<TAB>time
+/// Size may be empty (for directories) or invalid (will be treated as None by parser).
 fn validate_entry_line(line: &str) -> bool {
     let mut fields = line.split('\t');
     let name = fields.next().unwrap_or("");
     let size = fields.next().unwrap_or("");
-    // At minimum: name and size must be present
-    if name.is_empty() || size.is_empty() {
+    // At minimum: name must be present. Size may be empty (directories) or non-numeric.
+    if name.is_empty() {
         return false;
     }
-    // Size should be a number (or empty for dirs)
+    // If size is present and non-empty, it should be a valid number.
+    // Empty size is allowed (for directories). Invalid size will be treated as None by the parser.
     if !size.trim().is_empty() && size.trim().parse::<u64>().is_err() {
         return false;
     }
