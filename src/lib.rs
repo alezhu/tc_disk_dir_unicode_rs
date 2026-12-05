@@ -25,6 +25,7 @@
 compile_error!("tc_disk_dir_unicode is a Windows-only WCX plugin for Total Commander. It requires target_os = \"windows\".");
 
 mod archive;
+mod constants;
 mod dos_time;
 mod encoding;
 mod exports;

@@ -13,10 +13,6 @@ pub type Handle = isize;
 pub const MAX_PATH_ANSI: usize = 260;
 /// Maximum path length for Unicode/Wide strings (used by TC for extended headers).
 pub const MAX_PATH_WIDE: usize = 1024;
-/// Default I/O chunk size for file operations (32 KiB).
-pub const CHUNK_SIZE: usize = 32768;
-/// UTF-8 Byte Order Mark (BOM): EF BB BF.
-pub const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 pub const E_END_ARCHIVE: i32 = 10;
 pub const E_NO_MEMORY: i32 = 11;

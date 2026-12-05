@@ -6,11 +6,11 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::constants::UTF8_BOM;
 use crate::dos_time::local_systemtime_from_filetime;
 use crate::encoding::{ansi_representable, string_to_ansi, wide};
 use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NOT_SUPPORTED,
-    UTF8_BOM,
 };
 use crate::{log_debug, log_err, log_warn};
 
