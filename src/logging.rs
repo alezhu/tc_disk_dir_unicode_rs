@@ -27,6 +27,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Global logger state.
 static LOGGER: LazyLock<Mutex<Option<Logger>>> = LazyLock::new(|| Mutex::new(None));
 
+/// Whether logging was enabled at init time.
+static LOGGING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Check if logging is enabled (cheap, no mutex).
+pub(crate) fn enabled() -> bool {
+    LOGGING_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Internal logger that holds the file handle.
 struct Logger {
     file: std::fs::File,
@@ -38,6 +46,8 @@ pub(crate) fn init() {
     let enabled = env::var("DISKDIR_LOG")
         .map(|v| !v.is_empty())
         .unwrap_or(false);
+
+    LOGGING_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 
     if !enabled {
         return;
@@ -98,7 +108,9 @@ pub(crate) fn write_log(level: &str, target: &str, msg: &str) {
 #[macro_export]
 macro_rules! log {
     ($($arg:tt)*) => {
-        $crate::logging::write_log("INFO", module_path!(), &format!($($arg)*))
+        if $crate::logging::enabled() {
+            $crate::logging::write_log("INFO", module_path!(), &format!($($arg)*))
+        }
     };
 }
 
@@ -106,7 +118,9 @@ macro_rules! log {
 #[macro_export]
 macro_rules! log_debug {
     ($($arg:tt)*) => {
-        $crate::logging::write_log("DEBUG", module_path!(), &format!($($arg)*))
+        if $crate::logging::enabled() {
+            $crate::logging::write_log("DEBUG", module_path!(), &format!($($arg)*))
+        }
     };
 }
 
@@ -114,7 +128,9 @@ macro_rules! log_debug {
 #[macro_export]
 macro_rules! log_err {
     ($($arg:tt)*) => {
-        $crate::logging::write_log("ERROR", module_path!(), &format!($($arg)*))
+        if $crate::logging::enabled() {
+            $crate::logging::write_log("ERROR", module_path!(), &format!($($arg)*))
+        }
     };
 }
 
@@ -122,7 +138,9 @@ macro_rules! log_err {
 #[macro_export]
 macro_rules! log_warn {
     ($($arg:tt)*) => {
-        $crate::logging::write_log("WARN", module_path!(), &format!($($arg)*))
+        if $crate::logging::enabled() {
+            $crate::logging::write_log("WARN", module_path!(), &format!($($arg)*))
+        }
     };
 }
 
