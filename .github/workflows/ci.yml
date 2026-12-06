@@ -44,3 +44,61 @@ jobs:
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
+
+  build-i686:
+    name: Build i686 and verify exports
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          target: i686-pc-windows-msvc
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-i686-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-i686-
+
+      - name: Build i686 (release, default dynamic CRT)
+        run: cargo build --release --target i686-pc-windows-msvc
+
+      - name: Verify exports are undecorated (no _Name@N)
+        run: |
+          $dll = "target\i686-pc-windows-msvc\release\tc_diskdir_unicode.dll"
+          $exports = & dumpbin /exports $dll
+          Write-Host "=== Exports from $dll ==="
+          Write-Host $exports
+          # Check for stdcall decoration: _FunctionName@N
+          if ($exports -match '_\w+@\d+') {
+            Write-Error "FAIL: Found stdcall-decorated exports (e.g. _Name@N)"
+            exit 1
+          }
+          # Verify all expected exports from diskdir.def are present (bare names)
+          $expected = @(
+            "OpenArchive", "OpenArchiveW", "CloseArchive", "ReadHeader",
+            "ReadHeaderEx", "ReadHeaderExW", "ProcessFile", "ProcessFileW",
+            "SetChangeVolProc", "SetChangeVolProcW", "SetProcessDataProc",
+            "SetProcessDataProcW", "PackFiles", "PackFilesW", "DeleteFiles",
+            "DeleteFilesW", "GetPackerCaps", "ConfigurePacker"
+          )
+          $missing = @()
+          foreach ($name in $expected) {
+            if ($exports -notmatch [regex]::Escape($name)) {
+              $missing += $name
+            }
+          }
+          if ($missing.Count -gt 0) {
+            Write-Error "FAIL: Missing expected exports: $($missing -join ', ')"
+            exit 1
+          }
+          Write-Host "SUCCESS: All exports are undecorated and present."
