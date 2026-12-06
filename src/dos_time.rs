@@ -97,49 +97,73 @@ pub(crate) fn local_systemtime_from_filetime(t: u64) -> io::Result<SYSTEMTIME> {
     }
 }
 
-/// Set file time from DOS format by path (file must be closed).
-pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> io::Result<()> {
-    if dos == -1 {
-        return Ok(());
-    }
-    let t = dos as u32;
+/// Convert DOS time to FILETIME (UTC).
+fn dos_time_to_filetime_utc(dos: u32) -> io::Result<FILETIME> {
+    let date = (dos >> 16) as u16;
+    let time = (dos & 0xFFFF) as u16;
+    let local_st = SYSTEMTIME {
+        wYear: ((date >> 9) & 0x7F) + 1980,
+        wMonth: (date >> 5) & 0x0F,
+        wDayOfWeek: 0,
+        wDay: date & 0x1F,
+        wHour: time >> 11,
+        wMinute: (time >> 5) & 0x3F,
+        wSecond: (time & 0x1F) * 2,
+        wMilliseconds: 0,
+    };
+
+    let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    unsafe { GetTimeZoneInformation(&mut tzi) };
+
+    let mut utc_st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe {
-        let date = (t >> 16) as u16;
-        let time = (t & 0xFFFF) as u16;
-        let local_st = SYSTEMTIME {
-            wYear: ((date >> 9) & 0x7F) + 1980,
-            wMonth: (date >> 5) & 0x0F,
-            wDayOfWeek: 0,
-            wDay: date & 0x1F,
-            wHour: time >> 11,
-            wMinute: (time >> 5) & 0x3F,
-            wSecond: (time & 0x1F) * 2,
-            wMilliseconds: 0,
-        };
-
-        let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
-        GetTimeZoneInformation(&mut tzi);
-
-        let mut utc_st: SYSTEMTIME = std::mem::zeroed();
         if TzSpecificLocalTimeToSystemTime(&tzi, &local_st, &mut utc_st) == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "TzSpecificLocalTimeToSystemTime failed",
             ));
         }
+    }
 
-        let mut utc: FILETIME = std::mem::zeroed();
+    let mut utc: FILETIME = unsafe { std::mem::zeroed() };
+    unsafe {
         if SystemTimeToFileTime(&utc_st, &mut utc) == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "SystemTimeToFileTime failed",
             ));
         }
+    }
+    Ok(utc)
+}
 
+/// Set file time from DOS format by path (file must be closed).
+#[allow(dead_code)]
+pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> io::Result<()> {
+    if dos == -1 {
+        return Ok(());
+    }
+    let utc = dos_time_to_filetime_utc(dos as u32)?;
+    unsafe {
         use std::fs::OpenOptions;
         use std::os::windows::io::AsRawHandle;
         let f = OpenOptions::new().write(true).open(path)?;
         if SetFileTime(f.as_raw_handle(), null(), null(), &utc) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Set file time from DOS format on an already open file handle.
+pub(crate) fn set_file_dos_time_by_handle(file: &std::fs::File, dos: i32) -> io::Result<()> {
+    if dos == -1 {
+        return Ok(());
+    }
+    let utc = dos_time_to_filetime_utc(dos as u32)?;
+    unsafe {
+        use std::os::windows::io::AsRawHandle;
+        if SetFileTime(file.as_raw_handle(), null(), null(), &utc) == 0 {
             return Err(io::Error::last_os_error());
         }
     }

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::ptr::{self, addr_of_mut};
 
 use crate::constants::{CHUNK_SIZE, UTF8_BOM};
-use crate::dos_time::{parse_dos_time, set_file_dos_time_by_path};
+use crate::dos_time::{parse_dos_time, set_file_dos_time_by_handle};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 use crate::ffi::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
 use crate::temp_file::create_unique_temp;
@@ -835,14 +835,19 @@ pub(crate) unsafe fn process_file(
         }
     }
 
+    if result == 0 && !cancelled && operation == PK_EXTRACT {
+        // Set time on temp file while handle is still open (avoids extra CreateFile)
+        if let Some(ref f) = out {
+            if let Err(e) = set_file_dos_time_by_handle(f, ar.cur.dos_time) {
+                log_warn!("process_file: failed to set file time on {}: {}", tmp_path, e);
+            }
+        }
+    }
+
     // Drop out before filesystem ops (file gets closed)
     drop(out);
 
     if result == 0 && !cancelled && operation == PK_EXTRACT {
-        // Set time on temp file
-        if let Err(e) = set_file_dos_time_by_path(&tmp_path, ar.cur.dos_time) {
-            log_warn!("process_file: failed to set file time on {}: {}", tmp_path, e);
-        }
         // Atomic replace (on Windows rename is atomic for same-volume replacement)
         if let Err(e) = fs::rename(&tmp_path, &trg) {
             log_err!("process_file: failed to rename temp file to target: {}", e);
