@@ -1,7 +1,7 @@
 //! Logic for packing a directory into a text archive (PackFiles / PackFilesW).
 
 use std::fs;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Mutex;
@@ -12,9 +12,162 @@ use crate::encoding::{ansi_representable, string_to_ansi, wide};
 use crate::ffi::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES,
 };
-use crate::temp_file::create_unique_temp;
+
 use crate::{log_debug, log_err, log_warn};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
+
+/// Internal state for streaming write with optional encoding switch.
+struct PackWriter {
+    /// Current temp file path.
+    tmp_path: std::path::PathBuf,
+    /// Writer for the current file.
+    writer: Option<BufWriter<fs::File>>,
+    /// Current encoding mode: false = ANSI, true = UTF-8.
+    utf8: bool,
+    /// Whether we have already switched (to avoid double-switch).
+    switched: bool,
+}
+
+impl PackWriter {
+    /// Create a new writer in the specified encoding mode.
+    fn new(target_dir: &Path, utf8: bool) -> io::Result<Self> {
+        let (tmp_path_str, file) = crate::temp_file::create_unique_temp(target_dir, "pk")?;
+        let tmp_path = std::path::PathBuf::from(tmp_path_str);
+        let mut writer = BufWriter::new(file);
+        if utf8 {
+            writer.write_all(&UTF8_BOM)?;
+        }
+        Ok(Self {
+            tmp_path,
+            writer: Some(writer),
+            utf8,
+            switched: utf8, // if starting in UTF-8, consider it already "switched"
+        })
+    }
+
+    /// Write a line, switching to UTF-8 with BOM if the line contains non-ANSI chars.
+    /// Returns true on success, false on I/O error.
+    fn write_line(&mut self, line: &str) -> bool {
+        // Check if we need to switch encoding.
+        if !self.utf8 && !ansi_representable(line) {
+            if !self.switch_to_utf8() {
+                return false;
+            }
+        }
+
+        // Write the line in current encoding.
+        if let Some(w) = self.writer.as_mut() {
+            let res = if self.utf8 {
+                w.write_all(line.as_bytes())
+            } else {
+                w.write_all(&string_to_ansi(line))
+            };
+            if res.is_err() {
+                return false;
+            }
+            if w.write_all(b"\r\n").is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Switch from ANSI to UTF-8:
+    /// - Close current ANSI file
+    /// - Create new temp file with UTF-8 BOM
+    /// - Re-read ANSI file line by line and rewrite in UTF-8
+    /// - Continue writing new lines directly to UTF-8 file
+    fn switch_to_utf8(&mut self) -> bool {
+        if self.switched {
+            return true; // already switched
+        }
+        self.switched = true;
+
+        // Take the writer to close the ANSI file.
+        let mut writer = match self.writer.take() {
+            Some(w) => w,
+            None => return false,
+        };
+        if writer.flush().is_err() {
+            return false;
+        }
+        drop(writer); // close the ANSI file
+
+        // ANSI file is now at self.tmp_path. We'll read it back.
+        let ansi_path = self.tmp_path.clone();
+
+        // Create new temp file for UTF-8 output.
+        let target_dir = self.tmp_path.parent().unwrap_or(Path::new("."));
+        let (new_tmp_path_str, file) = match crate::temp_file::create_unique_temp(target_dir, "pk") {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        let new_tmp_path = std::path::PathBuf::from(new_tmp_path_str);
+
+        // Write UTF-8 BOM.
+        let mut new_writer = BufWriter::new(file);
+        if new_writer.write_all(&UTF8_BOM).is_err() {
+            let _ = fs::remove_file(&new_tmp_path);
+            return false;
+        }
+
+        // Re-read ANSI file and rewrite in UTF-8.
+        let ansi_file = match fs::File::open(&ansi_path) {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = fs::remove_file(&new_tmp_path);
+                return false;
+            }
+        };
+        let reader = BufReader::new(ansi_file);
+        for line_result in reader.lines() {
+            let line = match line_result {
+                Ok(l) => l,
+                Err(_) => {
+                    let _ = fs::remove_file(&new_tmp_path);
+                    return false;
+                }
+            };
+            // Line already has CRLF from ANSI file; write as-is in UTF-8.
+            if new_writer.write_all(line.as_bytes()).is_err()
+                || new_writer.write_all(b"\r\n").is_err()
+            {
+                let _ = fs::remove_file(&new_tmp_path);
+                return false;
+            }
+        }
+
+        // Clean up ANSI temp file.
+        let _ = fs::remove_file(&ansi_path);
+
+        // Replace state.
+        self.tmp_path = new_tmp_path;
+        self.writer = Some(new_writer);
+        self.utf8 = true;
+        true
+    }
+
+    /// Finalize: flush and return the final temp path.
+    /// Returns None on error.
+    fn finalize(mut self) -> Option<std::path::PathBuf> {
+        if let Some(mut w) = self.writer.take() {
+            if w.flush().is_err() {
+                return None;
+            }
+        }
+        Some(self.tmp_path)
+    }
+
+    /// Get the current temp path (for cleanup on error).
+    fn tmp_path(&self) -> &Path {
+        &self.tmp_path
+    }
+
+    /// Whether we're in UTF-8 mode (for logging).
+    fn is_utf8(&self) -> bool {
+        self.utf8
+    }
+}
 
 /// Escape characters that would break the TAB/CRLF record format.
 /// TAB is the field separator, CR/LF end a line, so a name containing them is
@@ -87,17 +240,47 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let (tmp_path, file) = match create_unique_temp(target_dir, "pk") {
-        Ok(created) => created,
+
+    // Determine initial encoding: check SrcPath and first item's formatted line.
+    // This avoids the write-then-rewrite cycle when the very first line needs UTF-8.
+    let mut start_utf8 = false;
+    if !src.is_empty() && !ansi_representable(src) {
+        start_utf8 = true;
+    } else if !items.is_empty() {
+        // Peek at the first item to see if its formatted line would need UTF-8.
+        // We need to format it similarly to the main loop.
+        let first = &items[0];
+        let mut rel = first.clone();
+        if rel.ends_with('\\') {
+            rel.pop();
+        }
+        let _is_dir = false; // we don't have metadata yet, but directories get trailing \\
+        // The formatted line includes: escaped_name\tsize\tdate\ttime
+        // Since we don't have metadata yet, just check the name part (most likely source of non-ANSI).
+        let rel_escaped = escape_filename(&rel);
+        // Construct a sample line with placeholder metadata to check encoding.
+        let sample_line = format!("{}\t0\t1980.1.1\t0:0.0", rel_escaped);
+        if !ansi_representable(&sample_line) {
+            start_utf8 = true;
+        }
+    }
+
+    // Streaming writer: starts in ANSI (default) or UTF-8, switches to UTF-8 with BOM on first non-ANSI line.
+    let mut writer = match PackWriter::new(target_dir, start_utf8) {
+        Ok(w) => w,
         Err(e) => {
             log_err!("pack_files: failed to create temporary archive for {}: {}", packed, e);
             return E_ECREATE;
         }
     };
 
-    let mut lines: Vec<String> = Vec::new();
+    // Write SrcPath as first line if provided.
     if !src.is_empty() {
-        lines.push(src.to_owned());
+        if !writer.write_line(src) {
+            let _ = fs::remove_file(writer.tmp_path());
+            log_err!("pack_files: write error (src line)");
+            return E_EWRITE;
+        }
     }
 
     let mut run_ok = true;
@@ -161,10 +344,16 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
             }
         };
 
-        lines.push(format!(
+        let line = format!(
             "{}\t{}\t{}.{}.{}\t{}:{}.{}",
             rel_escaped, size, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
-        ));
+        );
+
+        if !writer.write_line(&line) {
+            let _ = fs::remove_file(writer.tmp_path());
+            log_err!("pack_files: write error");
+            return E_EWRITE;
+        }
         added += 1;
 
         if !progress(&progress_name, size) {
@@ -173,42 +362,29 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         }
     }
     log_debug!(
-        "pack_files: collected {} lines for {} added entries, run_ok={}",
-        lines.len(),
+        "pack_files: written {} entries, run_ok={}, encoding={}",
         added,
-        run_ok
+        run_ok,
+        if writer.is_utf8() { "UTF-8" } else { "ANSI" }
     );
 
-    // Write: ANSI, but if non-ANSI chars exist — UTF-8 with BOM
-    let utf8 = lines.iter().any(|l| !ansi_representable(l));
-    log_debug!("pack_files: encoding={}", if utf8 { "UTF-8" } else { "ANSI" });
-    let mut w = BufWriter::new(file);
-    let res: io::Result<()> = (|| {
-        if utf8 {
-            w.write_all(&UTF8_BOM)?;
+    // Finalize: flush and get the final temp path.
+    let final_tmp_path = match writer.finalize() {
+        Some(p) => p,
+        None => {
+            log_err!("pack_files: flush error");
+            return E_EWRITE;
         }
-        for l in &lines {
-            if utf8 {
-                w.write_all(l.as_bytes())?;
-            } else {
-                w.write_all(&string_to_ansi(l))?;
-            }
-            w.write_all(b"\r\n")?;
-        }
-        w.flush()
-    })();
+    };
 
     // On error, user abort, or when every item was skipped, delete the temporary
     // file: the existing catalog, if any, must stay as it was. A catalog with no
     // entries cannot be opened, so never replace a working one with it.
-    if res.is_err() || !run_ok || added == 0 {
-        if let Err(e) = fs::remove_file(&tmp_path) {
+    if !run_ok || added == 0 {
+        if let Err(e) = fs::remove_file(&final_tmp_path) {
             log_warn!("pack_files: failed to delete temporary archive on error/abort: {}", e);
         }
-        if let Err(e) = &res {
-            log_err!("pack_files: write error: {}", e);
-            E_EWRITE
-        } else if !run_ok {
+        if !run_ok {
             log_debug!("pack_files: aborted by user");
             E_EABORTED
         } else {
@@ -216,14 +392,14 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
             E_NO_FILES
         }
     } else {
-        match fs::rename(&tmp_path, packed) {
+        match fs::rename(&final_tmp_path, packed) {
             Ok(()) => {
                 log_debug!("pack_files: success");
                 0
             }
             Err(e) => {
                 log_err!("pack_files: failed to replace archive {}: {}", packed, e);
-                let _ = fs::remove_file(&tmp_path);
+                let _ = fs::remove_file(&final_tmp_path);
                 E_ECREATE
             }
         }
