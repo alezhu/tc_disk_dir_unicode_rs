@@ -8,10 +8,11 @@ use std::io;
 use std::ptr::null;
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows_sys::Win32::Storage::FileSystem::{
-    FileTimeToLocalFileTime, LocalFileTimeToFileTime, SetFileTime,
+use windows_sys::Win32::Storage::FileSystem::SetFileTime;
+use windows_sys::Win32::System::Time::{
+    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    TzSpecificLocalTimeToSystemTime, GetTimeZoneInformation, TIME_ZONE_INFORMATION,
 };
-use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
 
 /// DOS time: (date << 16) | time.
 /// Returns -1 if any component is out of valid DOS time range.
@@ -74,21 +75,25 @@ pub(crate) fn local_systemtime_from_filetime(t: u64) -> io::Result<SYSTEMTIME> {
         dwHighDateTime: (t >> 32) as u32,
     };
     unsafe {
-        let mut local: FILETIME = std::mem::zeroed();
-        let mut st: SYSTEMTIME = std::mem::zeroed();
-        if FileTimeToLocalFileTime(&ft, &mut local) == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "FileTimeToLocalFileTime failed",
-            ));
-        }
-        if FileTimeToSystemTime(&local, &mut st) == 0 {
+        let mut utc_st: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft, &mut utc_st) == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "FileTimeToSystemTime failed",
             ));
         }
-        Ok(st)
+
+        let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        GetTimeZoneInformation(&mut tzi);
+
+        let mut local_st: SYSTEMTIME = std::mem::zeroed();
+        if SystemTimeToTzSpecificLocalTime(&tzi, &utc_st, &mut local_st) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SystemTimeToTzSpecificLocalTime failed",
+            ));
+        }
+        Ok(local_st)
     }
 }
 
@@ -101,7 +106,7 @@ pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> io::Result<()> 
     unsafe {
         let date = (t >> 16) as u16;
         let time = (t & 0xFFFF) as u16;
-        let st = SYSTEMTIME {
+        let local_st = SYSTEMTIME {
             wYear: ((date >> 9) & 0x7F) + 1980,
             wMonth: (date >> 5) & 0x0F,
             wDayOfWeek: 0,
@@ -111,20 +116,26 @@ pub(crate) fn set_file_dos_time_by_path(path: &str, dos: i32) -> io::Result<()> 
             wSecond: (time & 0x1F) * 2,
             wMilliseconds: 0,
         };
-        let mut local: FILETIME = std::mem::zeroed();
+
+        let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        GetTimeZoneInformation(&mut tzi);
+
+        let mut utc_st: SYSTEMTIME = std::mem::zeroed();
+        if TzSpecificLocalTimeToSystemTime(&tzi, &local_st, &mut utc_st) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "TzSpecificLocalTimeToSystemTime failed",
+            ));
+        }
+
         let mut utc: FILETIME = std::mem::zeroed();
-        if SystemTimeToFileTime(&st, &mut local) == 0 {
+        if SystemTimeToFileTime(&utc_st, &mut utc) == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "SystemTimeToFileTime failed",
             ));
         }
-        if LocalFileTimeToFileTime(&local, &mut utc) == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "LocalFileTimeToFileTime failed",
-            ));
-        }
+
         use std::fs::OpenOptions;
         use std::os::windows::io::AsRawHandle;
         let f = OpenOptions::new().write(true).open(path)?;
