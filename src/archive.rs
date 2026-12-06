@@ -105,29 +105,29 @@ fn find_unc_root_end(path: &str) -> &str {
 }
 
 /// Unescape filename from diskdir format.
-/// Escape sequences use DOUBLE backslash prefix:
-///   \\t -> TAB
-///   \\n -> LF
-///   \\r -> CR
-///   \\\\ -> \ (for robustness)
-/// Single backslash followed by anything else is a literal backslash (path separator).
+/// TAB is the field separator and CR/LF end a line, so a name containing them
+/// is stored as:
+///   |t -> TAB
+///   |n -> LF
+///   |r -> CR
+/// A vertical bar cannot occur in a Windows file name, so it is a safe escape
+/// introducer. Everything else is literal, including backslashes: this lets
+/// UNC (`\\server\share`) and extended (`\\?\`, `\\.\`) paths pass through
+/// unchanged. A bar followed by any other character is kept as is.
 pub(crate) fn unescape_filename(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
-    let mut chars = name.chars().peekable();
+    let mut chars = name.chars();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.peek() {
-                Some('\\') => {
-                    chars.next(); // consume second backslash
-                    match chars.peek() {
-                        Some('t') => { chars.next(); out.push('\t'); }
-                        Some('n') => { chars.next(); out.push('\n'); }
-                        Some('r') => { chars.next(); out.push('\r'); }
-                        Some('\\') => { chars.next(); out.push('\\'); }
-                        _ => out.push('\\'), // \\x -> \x
-                    }
+        if ch == '|' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    out.push('|');
+                    out.push(other);
                 }
-                _ => out.push('\\'), // \x -> \x (path separator)
+                None => out.push('|'),
             }
         } else {
             out.push(ch);
@@ -1015,46 +1015,38 @@ mod tests {
 
     #[test]
     fn test_unescape_filename_tab() {
-        // \\t -> TAB
-        assert_eq!(unescape_filename(r"name\\twith\\ttabs"), "name\twith\ttabs");
+        // |t -> TAB
+        assert_eq!(unescape_filename(r"name|twith|ttabs"), "name\twith\ttabs");
     }
 
     #[test]
     fn test_unescape_filename_backslash_preserved() {
-        // Single backslash is preserved (path separator)
+        // Backslash is never an escape character (path separator)
         assert_eq!(unescape_filename(r"name\with\backslashes"), r"name\with\backslashes");
     }
 
     #[test]
-    fn test_unescape_filename_literal_backslash_t() {
-        // \\t -> TAB (double backslash escape)
-        // \t -> \t (single backslash = path separator + t)
-        // Input: name\\twith\t = name, \\, t, w, i, t, h, \, t
-        // Output: name + TAB + with + \ + t
-        assert_eq!(unescape_filename(r"name\\twith\t"), "name\twith\\t");
+    fn test_unescape_filename_leading_tab_name() {
+        // A real name that starts with TAB is stored as "|tfile".
+        assert_eq!(unescape_filename(r"|tfile"), "\tfile");
     }
 
     #[test]
     fn test_unescape_filename_newline() {
-        // \\n -> LF
-        assert_eq!(unescape_filename(r"name\\nwith\\nnewlines"), "name\nwith\nnewlines");
+        // |n -> LF
+        assert_eq!(unescape_filename(r"name|nwith|nnewlines"), "name\nwith\nnewlines");
     }
 
     #[test]
     fn test_unescape_filename_carriage_return() {
-        // \\r -> CR
-        assert_eq!(unescape_filename(r"name\\rwith\\rcarriage"), "name\rwith\rcarriage");
+        // |r -> CR
+        assert_eq!(unescape_filename(r"name|rwith|rcarriage"), "name\rwith\rcarriage");
     }
 
     #[test]
     fn test_unescape_filename_mixed() {
-        // \\t -> TAB, \\n -> LF, \\r -> CR, \ -> \
-        // Input: a\\t\\n\\r\b = a, \\, t, \\, n, \\, r, \, b
-        // Output: a + TAB + LF + CR + \ + b
-        assert_eq!(
-            unescape_filename(r"a\\t\\n\\r\b"),
-            "a\t\n\r\\b"
-        );
+        // |t -> TAB, |n -> LF, |r -> CR, backslash stays literal
+        assert_eq!(unescape_filename(r"a|t|n|r\b"), "a\t\n\r\\b");
     }
 
     #[test]
@@ -1068,10 +1060,82 @@ mod tests {
     }
 
     #[test]
-    fn test_unescape_filename_unknown_escape_passes_through() {
-        // Unknown escape sequences like \x should pass through as literal backslash + x
-        assert_eq!(unescape_filename(r"test\x"), r"test\x");
-        assert_eq!(unescape_filename(r"test\y"), r"test\y");
+    fn test_unescape_filename_unknown_sequence_passes_through() {
+        // Only |t, |n and |r are escapes; anything else is literal.
+        assert_eq!(unescape_filename(r"test|x"), r"test|x");
+        assert_eq!(unescape_filename(r"test|"), r"test|");
+        assert_eq!(unescape_filename(r"test||"), r"test||");
+    }
+
+    #[test]
+    fn test_unescape_filename_keeps_unc_prefix() {
+        // Backslash is never escaped, so "\\" at the start of a full path stays.
+        assert_eq!(
+            unescape_filename(r"\\server\share\dir\file.txt"),
+            r"\\server\share\dir\file.txt"
+        );
+        assert_eq!(unescape_filename(r"\\server\share\"), r"\\server\share\");
+    }
+
+    #[test]
+    fn test_unescape_filename_keeps_extended_length_prefix() {
+        assert_eq!(
+            unescape_filename(r"\\?\C:\dir\file.txt"),
+            r"\\?\C:\dir\file.txt"
+        );
+        assert_eq!(
+            unescape_filename(r"\\?\UNC\server\share\dir\file.txt"),
+            r"\\?\UNC\server\share\dir\file.txt"
+        );
+        assert_eq!(unescape_filename(r"\\.\C:\dir\file.txt"), r"\\.\C:\dir\file.txt");
+    }
+
+    #[test]
+    fn test_unescape_filename_unc_with_escaped_tab() {
+        // Backslashes are literal, while |t is still decoded inside a UNC path.
+        assert_eq!(
+            unescape_filename(r"\\server\share\a|tb"),
+            "\\\\server\\share\\a\tb"
+        );
+    }
+
+    #[test]
+    fn test_next_entry_recognizes_full_path_prefixes() {
+        let cases = [
+            (r"\\server\share\dir\file.txt", r"\dir\file.txt", r"\\server\share"),
+            (r"\\nas\share\dir\file.txt", r"\dir\file.txt", r"\\nas\share"),
+            (r"\\?\C:\dir\file.txt", r"\dir\file.txt", r"\\?\C:"),
+            (
+                r"\\?\UNC\server\share\dir\file.txt",
+                r"\dir\file.txt",
+                r"\\?\UNC\server\share",
+            ),
+        ];
+        for (full, expected_name, expected_src_dir) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let archive_path = dir.path().join("catalog.txt");
+            fs::write(
+                &archive_path,
+                format!("{full}\t1\t2024.01.15\t12:30:45\r\n"),
+            )
+            .unwrap();
+
+            let mut open_result = 0;
+            let handle = open(
+                archive_path.to_string_lossy().into_owned(),
+                &mut open_result,
+            );
+            assert_ne!(handle, 0, "open failed with {open_result} for {full}");
+
+            let (entry, src_dir) = with_archive(handle, |ar| {
+                (ar.next_entry().unwrap(), ar.src_dir.clone())
+            })
+            .unwrap();
+            close(handle);
+
+            assert_eq!(entry.file_name, expected_name, "file_name for {full}");
+            assert_eq!(src_dir, expected_src_dir, "src_dir for {full}");
+        }
     }
 
     // --- strip_drive tests ---

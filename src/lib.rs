@@ -544,6 +544,7 @@ mod escape_roundtrip_tests {
         let test_cases = [
             "simple.txt",
             "name\twith\ttabs",
+            "\tleading-tab.txt", // TAB as the first character of the name
             r"name\with\backslashes",      // path with backslashes - preserved
             "name\nwith\nnewlines",
             "name\rwith\rcarriage",
@@ -551,6 +552,10 @@ mod escape_roundtrip_tests {
             "",
             "no-special-chars",
             r"C:\Users\Name\Documents\file.txt",  // normal Windows path
+            r"\\server\share\dir\file.txt",      // UNC path
+            r"\\?\C:\very\long\path\file.txt",   // extended-length path
+            r"\\?\UNC\server\share\dir\file.txt", // extended-length UNC path
+            "\\\\server\\share\\name\twith\ttabs", // UNC path with escaped TABs
         ];
         for input in test_cases {
             let escaped = escape_filename(input);
