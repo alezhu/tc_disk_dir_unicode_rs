@@ -1,6 +1,6 @@
 //! Logic for packing a directory into a text archive (PackFiles / PackFilesW).
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
@@ -85,18 +85,10 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let tmp_path = match create_unique_temp(target_dir, "pk") {
-        Ok(path) => path,
+    let (tmp_path, file) = match create_unique_temp(target_dir, "pk") {
+        Ok(created) => created,
         Err(e) => {
             log_err!("pack_files: failed to create temporary archive for {}: {}", packed, e);
-            return E_ECREATE;
-        }
-    };
-    let file = match File::create(&tmp_path) {
-        Ok(f) => f,
-        Err(e) => {
-            log_err!("pack_files: failed to open temporary archive {}: {}", tmp_path, e);
-            let _ = fs::remove_file(&tmp_path);
             return E_ECREATE;
         }
     };

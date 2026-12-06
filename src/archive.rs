@@ -583,19 +583,6 @@ pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, 
 
 // ------------------------------------------------------------- extraction
 
-fn create_valid_outfile(path: &str) -> io::Result<File> {
-    match File::create(path) {
-        Ok(f) => Ok(f),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if let Some(parent) = Path::new(path).parent() {
-                fs::create_dir_all(parent)?;
-            }
-            File::create(path)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// ProcessFile / ProcessFileW: extract or test current entry.
 pub(crate) unsafe fn process_file(
     ar: &mut Archive,
@@ -673,33 +660,27 @@ pub(crate) unsafe fn process_file(
     };
 
     // Use temp file: write to unique *.tmp in same directory, rename on success, delete on error/cancel.
-    // GetTempFileNameW generates a unique name (uXXXX.tmp) in the target directory,
-    // ensuring no collision with existing files and same-volume atomic rename.
-    let tmp_path = if operation == PK_EXTRACT {
+    // The temporary file must live next to the final target for a same-volume
+    // atomic rename. A file entry may arrive before any directory record for
+    // its parent (or the catalog may omit it entirely), so create the parent
+    // first instead of failing on a missing destination directory.
+    let (tmp_path, mut out) = if operation == PK_EXTRACT {
         let target_dir = Path::new(&trg).parent().unwrap_or(Path::new("."));
+        if let Err(e) = fs::create_dir_all(target_dir) {
+            log_err!("process_file: failed to create directory {:?}: {}", target_dir, e);
+            return E_ECREATE;
+        }
         match create_unique_temp(target_dir, "uc") {
-            Ok(path) => path,
+            Ok((path, file)) => (path, Some(file)),
             Err(e) => {
                 log_err!("process_file: failed to create temporary file in {:?}: {}", target_dir, e);
                 return E_ECREATE;
             }
         }
     } else {
-        String::new()
+        (String::new(), None)
     };
     log_debug!("process_file: temp path={}", tmp_path);
-
-    let mut out = if operation == PK_EXTRACT {
-        match create_valid_outfile(&tmp_path) {
-            Ok(f) => Some(f),
-            Err(e) => {
-                log_err!("process_file: failed to create temp file {}: {}", tmp_path, e);
-                return E_ECREATE;
-            }
-        }
-    } else {
-        None
-    };
 
     // filename for progress callback
     let mut name_a = string_to_ansi(&ar.cur.file_name);
@@ -799,9 +780,48 @@ pub(crate) unsafe fn process_file(
 #[cfg(test)]
 mod tests {
     use super::{
-        find_unc_root_end, read_capped_line, strip_drive, strip_drive_letter_prefix,
-        unescape_filename, MAX_LINE_BYTES,
+        close, find_unc_root_end, open, process_file, read_capped_line, strip_drive,
+        strip_drive_letter_prefix, unescape_filename, with_archive, PK_EXTRACT, MAX_LINE_BYTES,
     };
+    use std::fs;
+
+    #[test]
+    fn test_extract_creates_missing_destination_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(src_dir.join("sub")).unwrap();
+        fs::write(src_dir.join("sub").join("file.txt"), b"payload").unwrap();
+
+        // No directory record for "sub": the file arrives before its parent
+        // directory exists at the destination.
+        let archive_path = dir.path().join("catalog.txt");
+        let content = format!(
+            "{}\\{nl}sub\\file.txt\t7\t2024.01.15\t12:30:45{nl}",
+            src_dir.to_string_lossy(),
+            nl = "\r\n"
+        );
+        fs::write(&archive_path, content).unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let dest = dir.path().join("missing").join("nested");
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(ar, PK_EXTRACT, Some(dest.to_string_lossy().into_owned()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0, "extraction failed with {result}");
+        assert_eq!(
+            fs::read(dest.join("sub").join("file.txt")).unwrap(),
+            b"payload"
+        );
+    }
 
     #[test]
     fn test_unescape_filename_tab() {
