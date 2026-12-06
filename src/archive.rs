@@ -298,61 +298,63 @@ impl Archive {
 
     /// Common part of ReadHeader / ReadHeaderEx / ReadHeaderExW.
     pub(crate) fn next_entry(&mut self) -> Result<Entry, i32> {
-        let mut line = self.next_line()?;
+        loop {
+            let line = self.next_line()?;
 
-        if !self.source_line_seen {
-            self.source_line_seen = true;
+            if !self.source_line_seen {
+                self.source_line_seen = true;
+                if !line.contains('\t') {
+                    log_debug!("next_entry: src_dir line: {}", line);
+                    self.src_dir = line;
+                    continue;
+                }
+            }
+
+            // Skip lines without TAB separator (comments, annotations, EOF markers like 0x1A, etc.)
+            // The catalog is a plain text file that users may edit manually.
             if !line.contains('\t') {
-                log_debug!("next_entry: src_dir line: {}", line);
-                self.src_dir = line;
-                line = self.next_line()?;
+                log_warn!("next_entry: skipping line without field separator: {:?}", line);
+                continue;
             }
-        }
 
-        // Every entry line must carry the TAB separator. Without it a plain text
-        // line would be read as a file with an empty size.
-        if !line.contains('\t') {
-            log_warn!("next_entry: line has no field separator: {:?}", line);
-            return Err(E_BAD_ARCHIVE);
-        }
+            let mut fields = line.split('\t');
+            let name_escaped = fields.next().unwrap_or("");
+            // Unescape TAB and backslash in filename
+            let name = unescape_filename(name_escaped);
+            let psize = fields.next();
+            let pdate = fields.next();
+            let ptime = fields.next();
 
-        let mut fields = line.split('\t');
-        let name_escaped = fields.next().unwrap_or("");
-        // Unescape TAB and backslash in filename
-        let name = unescape_filename(name_escaped);
-        let psize = fields.next();
-        let pdate = fields.next();
-        let ptime = fields.next();
+            let is_dir = name.ends_with('\\');
 
-        let is_dir = name.ends_with('\\');
+            let full: String = if !name.contains('\\') {
+                format!("{}{}", self.last_cur_dir, name)
+            } else {
+                if is_dir {
+                    self.last_cur_dir = name.to_owned();
+                }
+                name.to_owned()
+            };
 
-        let full: String = if !name.contains('\\') {
-            format!("{}{}", self.last_cur_dir, name)
-        } else {
-            if is_dir {
-                self.last_cur_dir = name.to_owned();
+            // Strip drive/UNC prefix to get relative file_name
+            let file_name = strip_drive(&full).to_owned();
+
+            // Determine src_dir from the first entry's full path
+            if self.src_dir.is_empty() {
+                let stripped = strip_drive(&full);
+                let prefix_len = full.len() - stripped.len();
+                self.src_dir = full[..prefix_len].to_owned();
+                log_debug!("next_entry: determined src_dir={}", self.src_dir);
             }
-            name.to_owned()
-        };
 
-        // Strip drive/UNC prefix to get relative file_name
-        let file_name = strip_drive(&full).to_owned();
+            let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
+            let dos_time = parse_dos_time(pdate, ptime);
 
-        // Determine src_dir from the first entry's full path
-        if self.src_dir.is_empty() {
-            let stripped = strip_drive(&full);
-            let prefix_len = full.len() - stripped.len();
-            self.src_dir = full[..prefix_len].to_owned();
-            log_debug!("next_entry: determined src_dir={}", self.src_dir);
+            self.cur = Entry { file_name: file_name.clone(), is_dir, size, dos_time };
+
+            log_debug!("next_entry: file_name={}, is_dir={}, size={:?}, dos_time={}", file_name, is_dir, size, dos_time);
+            return Ok(self.cur.clone());
         }
-
-        let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
-        let dos_time = parse_dos_time(pdate, ptime);
-
-        self.cur = Entry { file_name: file_name.clone(), is_dir, size, dos_time };
-
-        log_debug!("next_entry: file_name={}, is_dir={}, size={:?}, dos_time={}", file_name, is_dir, size, dos_time);
-        Ok(self.cur.clone())
     }
 
     /// Ask TC for a new source file location (ANSI or Unicode callback).
@@ -874,7 +876,7 @@ mod tests {
         strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
-    use crate::ffi::{E_BAD_ARCHIVE, E_UNKNOWN_FORMAT};
+    use crate::ffi::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
     use std::fs;
     use std::sync::Mutex;
 
@@ -894,12 +896,12 @@ mod tests {
     }
 
     #[test]
-    fn test_next_entry_rejects_line_without_separator() {
+    fn test_next_entry_skips_line_without_separator() {
         let dir = tempfile::tempdir().unwrap();
         let archive_path = dir.path().join("catalog.txt");
         fs::write(
             &archive_path,
-            "C:\\\r\nfile.txt\t5\t2024.01.15\t12:30:45\r\nplain text\r\n",
+            "C:\\\r\nfile.txt\t5\t2024.01.15\t12:30:45\r\nplain text\r\nanother.txt\t10\t2024.01.15\t12:30:45\r\n",
         )
         .unwrap();
 
@@ -907,30 +909,28 @@ mod tests {
         let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
-        let (entry, bad) = with_archive(handle, |ar| {
-            let entry = ar.next_entry().unwrap();
-            (entry, ar.next_entry().err())
+        let (entry1, entry2, bad) = with_archive(handle, |ar| {
+            let entry1 = ar.next_entry().unwrap();
+            let entry2 = ar.next_entry().unwrap();
+            (entry1, entry2, ar.next_entry().err())
         })
         .unwrap();
         close(handle);
 
-        assert_eq!(entry.file_name, "file.txt");
-        assert_eq!(
-            bad,
-            Some(E_BAD_ARCHIVE),
-            "a line without the TAB separator must be rejected"
-        );
+        assert_eq!(entry1.file_name, "file.txt");
+        assert_eq!(entry2.file_name, "another.txt");
+        assert_eq!(bad, Some(E_END_ARCHIVE), "should reach end of archive after skipping invalid line");
     }
 
     #[test]
-    fn test_next_entry_rejects_plain_line_after_relative_entry() {
+    fn test_next_entry_skips_plain_line_after_relative_entry() {
         // A relative entry leaves src_dir unknown; the source line detection
         // must still not swallow the following plain text line.
         let dir = tempfile::tempdir().unwrap();
         let archive_path = dir.path().join("catalog.txt");
         fs::write(
             &archive_path,
-            "file.txt\t5\t2024.01.15\t12:30:45\r\nplain text\r\n",
+            "file.txt\t5\t2024.01.15\t12:30:45\r\nplain text\r\nanother.txt\t10\t2024.01.15\t12:30:45\r\n",
         )
         .unwrap();
 
@@ -938,15 +938,17 @@ mod tests {
         let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
-        let (entry, bad) = with_archive(handle, |ar| {
-            let entry = ar.next_entry().unwrap();
-            (entry, ar.next_entry().err())
+        let (entry1, entry2, bad) = with_archive(handle, |ar| {
+            let entry1 = ar.next_entry().unwrap();
+            let entry2 = ar.next_entry().unwrap();
+            (entry1, entry2, ar.next_entry().err())
         })
         .unwrap();
         close(handle);
 
-        assert_eq!(entry.file_name, "file.txt");
-        assert_eq!(bad, Some(E_BAD_ARCHIVE));
+        assert_eq!(entry1.file_name, "file.txt");
+        assert_eq!(entry2.file_name, "another.txt");
+        assert_eq!(bad, Some(E_END_ARCHIVE), "should reach end of archive after skipping invalid line");
     }
 
     #[test]
