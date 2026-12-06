@@ -1,0 +1,25 @@
+name: Dependabot
+
+updates:
+  # Update GitHub Actions and third-party apps
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      time: "02:00"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "dependabot"
+
+  # Update Rust dependencies
+  - package-ecosystem: "cargo-registry"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      time: "02:00"
+    open-pull-requests-limit: 10
+    allow:
+      - dependency-type: "direct"
+      - dependency-type: "indirect"
+    reviewers:
+      - "dependabot"
