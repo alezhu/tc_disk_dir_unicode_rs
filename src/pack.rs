@@ -107,6 +107,7 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     }
 
     let mut run_ok = true;
+    let mut added = 0usize;
     for item in items {
         if !run_ok {
             break;
@@ -169,13 +170,19 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
             "{}\t{}\t{}.{}.{}\t{}:{}.{}",
             rel_escaped, size, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
         ));
+        added += 1;
 
         if !progress(&progress_name, size) {
             run_ok = false;
             log_debug!("pack_files: user cancelled via progress callback");
         }
     }
-    log_debug!("pack_files: collected {} lines, run_ok={}", lines.len(), run_ok);
+    log_debug!(
+        "pack_files: collected {} lines for {} added entries, run_ok={}",
+        lines.len(),
+        added,
+        run_ok
+    );
 
     // Write: ANSI, but if non-ANSI chars exist — UTF-8 with BOM
     let utf8 = lines.iter().any(|l| !ansi_representable(l));
@@ -196,18 +203,22 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         w.flush()
     })();
 
-    // On error or user abort, delete the temporary file: the existing catalog,
-    // if any, must stay as it was.
-    if res.is_err() || !run_ok {
+    // On error, user abort, or when every item was skipped, delete the temporary
+    // file: the existing catalog, if any, must stay as it was. A catalog with no
+    // entries cannot be opened, so never replace a working one with it.
+    if res.is_err() || !run_ok || added == 0 {
         if let Err(e) = fs::remove_file(&tmp_path) {
             log_warn!("pack_files: failed to delete temporary archive on error/abort: {}", e);
         }
         if let Err(e) = &res {
             log_err!("pack_files: write error: {}", e);
             E_EWRITE
-        } else {
+        } else if !run_ok {
             log_debug!("pack_files: aborted by user");
             E_EABORTED
+        } else {
+            log_warn!("pack_files: no entries could be added; keeping existing catalog");
+            E_NO_FILES
         }
     } else {
         match fs::rename(&tmp_path, packed) {

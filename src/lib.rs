@@ -315,6 +315,68 @@ mod integration_tests {
         );
     }
 
+    #[test]
+    #[serial]
+    fn test_pack_all_items_unavailable_keeps_existing_catalog() {
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let src = format!("{}\\", src_dir.to_string_lossy());
+        let packed_file = temp_dir.path().join("catalog.txt");
+        let previous = b"previous catalog\r\n";
+        fs::write(&packed_file, previous).unwrap();
+
+        // Every item disappeared before packing: no entry can be added.
+        let items = vec!["missing.txt".to_string(), "also_missing.txt".to_string()];
+        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+
+        assert_eq!(result, crate::ffi::E_NO_FILES);
+        assert_eq!(
+            fs::read(&packed_file).unwrap(),
+            previous,
+            "a catalog with no entries must not replace the existing one"
+        );
+        let leftovers: Vec<_> = fs::read_dir(temp_dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_skips_unavailable_items_and_keeps_the_rest() {
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("file.txt"), b"data").unwrap();
+
+        let src = format!("{}\\", src_dir.to_string_lossy());
+        let packed_file = temp_dir.path().join("catalog.txt");
+
+        let items = vec!["missing.txt".to_string(), "file.txt".to_string()];
+        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+
+        assert_eq!(result, 0, "pack_files failed with code {}", result);
+        let content = fs::read_to_string(&packed_file).unwrap();
+        assert!(
+            content.contains("file.txt\t4\t"),
+            "available items must still be packed, got {content:?}"
+        );
+        assert!(
+            !content.contains("missing.txt"),
+            "unavailable items must be skipped, got {content:?}"
+        );
+    }
+
     /// Always cancels packing, emulating the Cancel button in TC.
     unsafe extern "system" fn cancel_progress(_name: *mut u8, _size: i32) -> i32 {
         0
