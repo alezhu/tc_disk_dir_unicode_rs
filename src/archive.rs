@@ -146,19 +146,23 @@ pub(crate) struct Entry {
 }
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Opaque handle registry key.
 type HandleKey = usize;
 
 /// Global handle registry: maps handle keys to Archive instances.
-static HANDLE_REGISTRY: OnceLock<Mutex<HashMap<HandleKey, Archive>>> = OnceLock::new();
+/// Uses Arc<Mutex<Archive>> so that with_archive can clone the Arc under the
+/// global lock, release it, and then work with the per-archive mutex. This
+/// prevents serializing all archives and avoids deadlocks when TC callbacks
+/// re-enter the plugin.
+static HANDLE_REGISTRY: OnceLock<Mutex<HashMap<HandleKey, Arc<Mutex<Archive>>>>> = OnceLock::new();
 
 /// Next handle key counter.
 static NEXT_HANDLE_KEY: OnceLock<std::sync::atomic::AtomicUsize> = OnceLock::new();
 
 /// Get or initialize the handle registry.
-fn registry() -> &'static Mutex<HashMap<HandleKey, Archive>> {
+fn registry() -> &'static Mutex<HashMap<HandleKey, Arc<Mutex<Archive>>>> {
     HANDLE_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -375,6 +379,10 @@ impl Archive {
 
 /// Execute a closure with the Archive for the given handle, if valid.
 /// This avoids returning a lock guard directly, using a closure instead.
+/// The global registry lock is only held to look up and clone the Arc.
+/// The per-archive mutex is then used for the actual operation, allowing
+/// concurrent access to different archives and preventing deadlocks when
+/// TC callbacks re-enter the plugin.
 pub(crate) fn with_archive<F, R>(h: Handle, f: F) -> Option<R>
 where
     F: FnOnce(&mut Archive) -> R,
@@ -383,10 +391,15 @@ where
         return None;
     }
     let key = h as HandleKey;
-    let reg = registry();
-    let mut guard = reg.lock().ok()?;
-    let archive = guard.get_mut(&key)?;
-    Some(f(archive))
+    // Take a clone of the Arc under the global lock, then release it.
+    let arc = {
+        let reg = registry();
+        let guard = reg.lock().ok()?;
+        guard.get(&key)?.clone()
+    };
+    // Now work with the per-archive mutex.
+    let mut guard = arc.lock().ok()?;
+    Some(f(&mut *guard))
 }
 
 /// Open archive and return handle (0 on error, code in `open_result`).
@@ -490,7 +503,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let handle = key as Handle;
             if let Ok(mut reg) = registry().lock() {
-                reg.insert(key, ar);
+                reg.insert(key, Arc::new(Mutex::new(ar)));
             }
             log_debug!("open: success, handle={}", handle);
             handle
