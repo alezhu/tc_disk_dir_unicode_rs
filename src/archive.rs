@@ -173,6 +173,8 @@ pub(crate) struct Archive {
     reader: BufReader<File>,
     utf8: bool,
     src_dir: String,
+    /// Whether the optional leading source-directory line has been handled.
+    source_line_seen: bool,
     last_cur_dir: String,
     cur: Entry,
     change_vol: Option<ChangeVolProc>,
@@ -294,10 +296,20 @@ impl Archive {
     pub(crate) fn next_entry(&mut self) -> Result<Entry, i32> {
         let mut line = self.next_line()?;
 
-        if self.src_dir.is_empty() && !line.contains('\t') {
-            log_debug!("next_entry: src_dir line: {}", line);
-            self.src_dir = line;
-            line = self.next_line()?;
+        if !self.source_line_seen {
+            self.source_line_seen = true;
+            if !line.contains('\t') {
+                log_debug!("next_entry: src_dir line: {}", line);
+                self.src_dir = line;
+                line = self.next_line()?;
+            }
+        }
+
+        // Every entry line must carry the TAB separator. Without it a plain text
+        // line would be read as a file with an empty size.
+        if !line.contains('\t') {
+            log_warn!("next_entry: line has no field separator: {:?}", line);
+            return Err(E_BAD_ARCHIVE);
         }
 
         let mut fields = line.split('\t');
@@ -429,7 +441,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
             }
             // Validate: if first line has no TAB, it's optional src_dir, so second line must have TAB.
             // If first line has TAB, it's the first entry.
-            // In either case, we need at least one line with TAB and >= 2 fields (name + size).
+            // In either case, we need at least one line with the name<TAB>size separator.
             let has_valid_entry = if first_line.contains('\t') {
                 validate_entry_line(&first_line)
             } else if !second_line.is_empty() {
@@ -465,6 +477,7 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                 reader: reader2,
                 utf8,
                 src_dir: String::new(),
+                source_line_seen: false,
                 last_cur_dir: String::new(),
                 cur: Entry { file_name: String::new(), is_dir: false, size: None, dos_time: -1 },
                 change_vol: None,
@@ -491,11 +504,15 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
 }
 
 /// Validate that a line looks like a diskdir entry: name<TAB>size<TAB>date<TAB>time
+/// The line must contain the TAB separator: a plain text line is not an entry.
 /// Size may be empty (for directories) or invalid (will be treated as None by parser).
 fn validate_entry_line(line: &str) -> bool {
     let mut fields = line.split('\t');
     let name = fields.next().unwrap_or("");
-    let size = fields.next().unwrap_or("");
+    // A missing size field means the line has no TAB at all, so it is not an entry.
+    let Some(size) = fields.next() else {
+        return false;
+    };
     // At minimum: name must be present. Size may be empty (directories) or non-numeric.
     if name.is_empty() {
         return false;
@@ -837,8 +854,80 @@ mod tests {
         strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
+    use crate::ffi::{E_BAD_ARCHIVE, E_UNKNOWN_FORMAT};
     use std::fs;
     use std::sync::Mutex;
+
+    #[test]
+    fn test_open_rejects_plain_text_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("plain.txt");
+        // Two plain text lines: the first could pass for a source folder and
+        // the second for an entry without the TAB separator.
+        fs::write(&archive_path, "first line\r\nsecond line\r\n").unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+
+        assert_eq!(handle, 0, "plain text must not open as a catalog");
+        assert_eq!(open_result, E_UNKNOWN_FORMAT);
+    }
+
+    #[test]
+    fn test_next_entry_rejects_line_without_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            "C:\\\r\nfile.txt\t5\t2024.01.15\t12:30:45\r\nplain text\r\n",
+        )
+        .unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let (entry, bad) = with_archive(handle, |ar| {
+            let entry = ar.next_entry().unwrap();
+            (entry, ar.next_entry().err())
+        })
+        .unwrap();
+        close(handle);
+
+        assert_eq!(entry.file_name, "file.txt");
+        assert_eq!(
+            bad,
+            Some(E_BAD_ARCHIVE),
+            "a line without the TAB separator must be rejected"
+        );
+    }
+
+    #[test]
+    fn test_next_entry_rejects_plain_line_after_relative_entry() {
+        // A relative entry leaves src_dir unknown; the source line detection
+        // must still not swallow the following plain text line.
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            "file.txt\t5\t2024.01.15\t12:30:45\r\nplain text\r\n",
+        )
+        .unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let (entry, bad) = with_archive(handle, |ar| {
+            let entry = ar.next_entry().unwrap();
+            (entry, ar.next_entry().err())
+        })
+        .unwrap();
+        close(handle);
+
+        assert_eq!(entry.file_name, "file.txt");
+        assert_eq!(bad, Some(E_BAD_ARCHIVE));
+    }
 
     #[test]
     fn test_extract_creates_missing_destination_directory() {

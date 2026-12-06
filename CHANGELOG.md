@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Opening a malformed catalog file no longer consumes unbounded memory.
+- A plain text file is no longer opened as a catalog: an entry without the TAB separator is rejected instead of being shown as a file name.
 - Creating a catalog with nothing selected now reports an error instead of writing an empty file.
 - The progress dialog shown while creating a catalog displays the full relative path of the processed item.
 - File dates are now restored reliably when copying files back from a catalog, and entries with an unreadable date get a valid fallback date.
