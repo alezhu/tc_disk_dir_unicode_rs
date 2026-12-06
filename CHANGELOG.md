@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The progress dialog shown while creating a catalog displays the full relative path of the processed item.
 - File dates are now restored reliably when copying files back from a catalog, and entries with an unreadable date get a valid fallback date.
 - Names shortened to the Total Commander length limit are no longer blanked out on systems that reject strict ANSI validation.
+- Names shortened to the Total Commander length limit are no longer cut in the middle of a character, so the trailing character is dropped instead of being corrupted.
 - Creating a catalog over an existing file replaces it, and a failed or cancelled run leaves the previous catalog intact.
 - When none of the selected items can be read while creating a catalog, an error is reported and the previous catalog is kept instead of being replaced by a list that cannot be opened.
 - Copying files back from a catalog now works when the destination folder does not exist yet or its path is close to the Windows length limit.

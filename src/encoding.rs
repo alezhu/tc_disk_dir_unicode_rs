@@ -157,9 +157,9 @@ fn last_complete_ansi_char(bytes: &[u8]) -> usize {
     }
     // MB_ERR_INVALID_CHARS is not supported for every code page / Windows
     // version (e.g. CP_SYMBOL); in that case every probe returns 0 and a
-    // binary search would yield 0, blanking out the whole name. Probe with a
-    // single ASCII byte, which is valid on every ANSI code page, to detect
-    // whether the flag is accepted.
+    // validation loop would blank out the whole name. Probe with a single
+    // ASCII byte, which is valid on every ANSI code page, to detect whether
+    // the flag is accepted.
     let flag_supported = unsafe {
         MultiByteToWideChar(
             CP_ACP,
@@ -178,21 +178,31 @@ fn last_complete_ansi_char(bytes: &[u8]) -> usize {
         return bytes.len();
     }
     // Use MultiByteToWideChar to validate: it fails on incomplete sequences.
-    // Binary search the last valid prefix.
-    let mut lo = 0;
-    let mut hi = bytes.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
+    // Validity is not monotonic in the prefix length: a prefix ending in a
+    // lead byte is invalid, yet appending that byte's trail byte makes a
+    // longer prefix valid again (e.g. CP932). A binary search can therefore
+    // stop on a shorter prefix. Walk down from the full length and return
+    // the first prefix that decodes completely, which is the longest one.
+    let mut end = bytes.len();
+    loop {
         unsafe {
-            let n = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), mid as i32, null_mut(), 0);
+            let n = MultiByteToWideChar(
+                CP_ACP,
+                MB_ERR_INVALID_CHARS,
+                bytes.as_ptr(),
+                end as i32,
+                null_mut(),
+                0,
+            );
             if n > 0 {
-                lo = mid;
-            } else {
-                hi = mid - 1;
+                return end;
             }
         }
+        if end == 0 {
+            return 0;
+        }
+        end -= 1;
     }
-    lo
 }
 
 pub(crate) unsafe fn copy_ansi(dst: *mut u8, cap: usize, s: &str) {
@@ -204,7 +214,15 @@ pub(crate) unsafe fn copy_ansi(dst: *mut u8, cap: usize, s: &str) {
         b.len()
     } else {
         // Truncate at character boundary
-        last_complete_ansi_char(&b[..cap - 1])
+        let n = last_complete_ansi_char(&b[..cap - 1]);
+        log_warn!(
+            "copy_ansi: name truncated to {} of {} ANSI bytes (cap {}): {}",
+            n,
+            b.len(),
+            cap,
+            s
+        );
+        n
     };
     std::ptr::copy_nonoverlapping(b.as_ptr(), dst, n);
     *dst.add(n) = 0;
@@ -215,9 +233,32 @@ pub(crate) unsafe fn copy_wide(dst: *mut u16, cap: usize, s: &str) {
         return;
     }
     let w: Vec<u16> = s.encode_utf16().collect();
-    let n = w.len().min(cap - 1);
+    let n = wide_truncate_len(&w, cap - 1);
+    if n < w.len() {
+        log_warn!(
+            "copy_wide: name truncated to {} of {} UTF-16 units (cap {}): {}",
+            n,
+            w.len(),
+            cap,
+            s
+        );
+    }
     std::ptr::copy_nonoverlapping(w.as_ptr(), dst, n);
     *dst.add(n) = 0;
+}
+
+/// Longest prefix of `units` that fits in `limit` without splitting a
+/// surrogate pair. UTF-16 represents one character with one or two units, so
+/// cutting between a high and a low surrogate would leave a broken character.
+fn wide_truncate_len(units: &[u16], limit: usize) -> usize {
+    if units.len() <= limit {
+        return units.len();
+    }
+    if limit > 0 && (0xD800..0xDC00).contains(&units[limit - 1]) {
+        limit - 1
+    } else {
+        limit
+    }
 }
 
 /// String -> NUL-terminated UTF-16 buffer (for Win32 calls).
@@ -227,7 +268,7 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ansi_to_string, copy_ansi, string_to_ansi};
+    use super::{ansi_to_string, copy_ansi, copy_wide, string_to_ansi};
 
     #[test]
     fn ascii_roundtrip() {
@@ -247,5 +288,32 @@ mod tests {
         unsafe { copy_ansi(buf.as_mut_ptr(), buf.len(), "abcdefgh") };
         assert_eq!(&buf[..4], b"abcd");
         assert_eq!(buf[4], 0);
+    }
+
+    #[test]
+    fn copy_wide_truncates_to_cap_minus_one() {
+        let mut buf = [0u16; 5];
+        unsafe { copy_wide(buf.as_mut_ptr(), buf.len(), "abcdefgh") };
+        assert_eq!(&buf[..4], &[b'a' as u16, b'b' as u16, b'c' as u16, b'd' as u16]);
+        assert_eq!(buf[4], 0);
+    }
+
+    #[test]
+    fn copy_wide_does_not_split_surrogate_pair() {
+        // "a😀" is 'a' + a high/low surrogate pair. With room for two units
+        // the high surrogate is the last unit that fits, so it must be
+        // dropped together with the low one.
+        let mut buf = [0u16; 3];
+        unsafe { copy_wide(buf.as_mut_ptr(), buf.len(), "a\u{1F600}") };
+        assert_eq!(&buf[..1], &[b'a' as u16]);
+        assert_eq!(buf[1], 0);
+    }
+
+    #[test]
+    fn copy_wide_keeps_complete_surrogate_pair() {
+        let mut buf = [0u16; 4];
+        unsafe { copy_wide(buf.as_mut_ptr(), buf.len(), "a\u{1F600}") };
+        assert_eq!(&buf[..3], &[b'a' as u16, 0xD83D, 0xDE00]);
+        assert_eq!(buf[3], 0);
     }
 }
