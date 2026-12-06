@@ -24,6 +24,8 @@ serial_test = "4.0"
 [profile.release]
 opt-level = "z"
 lto = true
-panic = "abort"
+# `ffi_catch!` in src/exports.rs relies on unwinding; with `panic = "abort"`
+# `catch_unwind` does nothing and a panic terminates Total Commander.
+panic = "unwind"
 strip = true
 codegen-units = 1

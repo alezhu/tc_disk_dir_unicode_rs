@@ -20,6 +20,9 @@ use crate::pack;
 
 /// Catch panics in FFI functions to prevent aborting Total Commander process.
 /// Returns a default error value on panic.
+///
+/// Requires `panic = "unwind"` (see `[profile.release]` in `Cargo.toml`);
+/// with `panic = "abort"` `catch_unwind` is a no-op.
 macro_rules! ffi_catch {
     ($body:expr, $on_panic:expr) => {
         match panic::catch_unwind(panic::AssertUnwindSafe(|| $body)) {
