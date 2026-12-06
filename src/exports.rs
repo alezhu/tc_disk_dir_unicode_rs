@@ -148,6 +148,10 @@ pub unsafe extern "system" fn PackFiles(
     add_list: *const u8,
     _flags: i32,
 ) -> i32 {
+    // Note: _flags may contain PK_PACK_MOVE_FILES (1) when the user presses F6 (Move)
+    // in Total Commander. This plugin creates text catalogs, not archives, so it does
+    // not delete original files. For directories this is safe (originals stay), but a
+    // user invoking Move may expect files to be moved. The flag is intentionally ignored.
     ffi_catch!({
         init();
         if packed_file.is_null() {
@@ -255,6 +259,10 @@ pub unsafe extern "system" fn PackFilesW(
     add_list: *const u16,
     _flags: i32,
 ) -> i32 {
+    // Note: _flags may contain PK_PACK_MOVE_FILES (1) when the user presses F6 (Move)
+    // in Total Commander. This plugin creates text catalogs, not archives, so it does
+    // not delete original files. For directories this is safe (originals stay), but a
+    // user invoking Move may expect files to be moved. The flag is intentionally ignored.
     ffi_catch!({
         init();
         if packed_file.is_null() {
