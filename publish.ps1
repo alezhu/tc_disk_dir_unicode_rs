@@ -15,6 +15,12 @@
 .PARAMETER OutDir
     Directory for output archives. Default is dist in project root.
 
+.PARAMETER ExpectedVersion
+    Version Cargo.toml must declare. Used to verify that a release tag matches the package version.
+
+.PARAMETER StrictVersion
+    Fail instead of warning when pluginst.inf declares a version different from Cargo.toml.
+
 .PARAMETER StaticOnly
     Build only static CRT archive.
 
@@ -29,10 +35,15 @@
 
 .EXAMPLE
     .\publish.ps1 -DynamicOnly
+
+.EXAMPLE
+    .\publish.ps1 -ExpectedVersion 1.2.3 -StrictVersion
 #>
 [CmdletBinding()]
 param(
     [string]$OutDir = "dist",
+    [string]$ExpectedVersion,
+    [switch]$StrictVersion,
     [switch]$StaticOnly,
     [switch]$DynamicOnly
 )
@@ -50,12 +61,21 @@ if ($cargoToml -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') {
 }
 $version = $Matches[1]
 
+# Release tag (or any caller-supplied version) must match Cargo.toml
+if ($ExpectedVersion -and $ExpectedVersion -ne $version) {
+    throw "Cargo.toml declares version $version, but $ExpectedVersion was expected"
+}
+
 # pluginst.inf is edited manually - warn if version is stale
 $pluginst = Get-Content -LiteralPath (Join-Path $root "pluginst.inf") -Raw
 if ($pluginst -match '(?m)^\s*version\s*=\s*(\S+)') {
     $pluginstVersion = $Matches[1]
     if ($pluginstVersion -ne $version) {
-        Write-Warning "pluginst.inf says version=$pluginstVersion, Cargo.toml says $version"
+        $message = "pluginst.inf says version=$pluginstVersion, Cargo.toml says $version"
+        if ($StrictVersion) {
+            throw $message
+        }
+        Write-Warning $message
     }
 }
 

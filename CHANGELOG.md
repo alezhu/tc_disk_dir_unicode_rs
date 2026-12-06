@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Separate installation zip archives for each variant: `*_static.zip` and `*_dynamic.zip`
 - GitHub Actions workflow to build and release both variants on tag push
 - Build scripts (`build.ps1`, `publish.ps1`) support `-StaticOnly` and `-DynamicOnly` switches
+- `publish.ps1` accepts `-ExpectedVersion` and `-StrictVersion`, so a release fails when the tag, `Cargo.toml` and `pluginst.inf` disagree on the version
 
 ### Fixed
 

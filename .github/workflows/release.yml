@@ -41,104 +41,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Build static CRT version
+      - name: Build and package release archives
         run: |
-          $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          cargo build --release --target i686-pc-windows-msvc --target-dir target/static
-          cargo build --release --target x86_64-pc-windows-msvc --target-dir target/static
+          $tag = "${{ github.ref_name }}"
+          $expectedVersion = $tag -replace '^v', ''
+          .\publish.ps1 -ExpectedVersion $expectedVersion -StrictVersion
         shell: powershell
-
-      - name: Build dynamic CRT version
-        run: |
-          $env:RUSTFLAGS = "-C target-feature=-crt-static"
-          cargo build --release --target i686-pc-windows-msvc --target-dir target/dynamic
-          cargo build --release --target x86_64-pc-windows-msvc --target-dir target/dynamic
-        shell: powershell
-
-      - name: Extract version from Cargo.toml
-        id: version
-        run: |
-          $cargoToml = Get-Content Cargo.toml -Raw
-          $cargoToml -match '^\s*version\s*=\s*"([^"]+)"' | Out-Null
-          $version = $Matches[1]
-          echo "version=$version" >> $env:GITHUB_OUTPUT
-        shell: powershell
-
-      - name: Prepare static CRT release artifacts
-        run: |
-          $version = "${{ steps.version.outputs.version }}"
-          $crateName = "tc_diskdir_unicode"
-          $stage = "dist/stage_static"
-          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-
-          Copy-Item readme.txt, pluginst.inf -Destination $stage
-
-          $targets = @(
-            @{ Triple = "i686-pc-windows-msvc";   File = "$crateName.wcx";   Machine = 0x014C }
-            @{ Triple = "x86_64-pc-windows-msvc"; File = "$crateName.wcx64"; Machine = 0x8664 }
-          )
-
-          function Get-PeMachine([string]$Path) {
-            $bytes = [IO.File]::ReadAllBytes($Path)
-            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
-            return [BitConverter]::ToUInt16($bytes, $peOffset + 4)
-          }
-
-          foreach ($target in $targets) {
-            $source = "target\static\$($target.Triple)\release\$crateName.dll"
-            if (-not (Test-Path $source)) { throw "Missing: $source" }
-            $machine = Get-PeMachine $source
-            if ($machine -ne $target.Machine) { throw "Wrong PE machine in $source" }
-            Copy-Item $source -Destination (Join-Path $stage $target.File)
-          }
-
-          $zipName = "${crateName}_${version}_static.zip"
-          $zipPath = "dist\$zipName"
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
-          Remove-Item $stage -Recurse -Force
-          echo "static_zip=$zipName" >> $env:GITHUB_OUTPUT
-        shell: powershell
-        id: static_zip
-
-      - name: Prepare dynamic CRT release artifacts
-        run: |
-          $version = "${{ steps.version.outputs.version }}"
-          $crateName = "tc_diskdir_unicode"
-          $stage = "dist/stage_dynamic"
-          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-
-          Copy-Item readme.txt, pluginst.inf -Destination $stage
-
-          $targets = @(
-            @{ Triple = "i686-pc-windows-msvc";   File = "$crateName.wcx";   Machine = 0x014C }
-            @{ Triple = "x86_64-pc-windows-msvc"; File = "$crateName.wcx64"; Machine = 0x8664 }
-          )
-
-          function Get-PeMachine([string]$Path) {
-            $bytes = [IO.File]::ReadAllBytes($Path)
-            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
-            return [BitConverter]::ToUInt16($bytes, $peOffset + 4)
-          }
-
-          foreach ($target in $targets) {
-            $source = "target\dynamic\$($target.Triple)\release\$crateName.dll"
-            if (-not (Test-Path $source)) { throw "Missing: $source" }
-            $machine = Get-PeMachine $source
-            if ($machine -ne $target.Machine) { throw "Wrong PE machine in $source" }
-            Copy-Item $source -Destination (Join-Path $stage $target.File)
-          }
-
-          $zipName = "${crateName}_${version}_dynamic.zip"
-          $zipPath = "dist\$zipName"
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
-          Remove-Item $stage -Recurse -Force
-          echo "dynamic_zip=$zipName" >> $env:GITHUB_OUTPUT
-        shell: powershell
-        id: dynamic_zip
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -147,9 +55,7 @@ jobs:
           name: Release ${{ github.ref_name }}
           draft: false
           prerelease: false
-          files: |
-            dist/${{ steps.static_zip.outputs.static_zip }}
-            dist/${{ steps.dynamic_zip.outputs.dynamic_zip }}
+          files: dist/*.zip
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
