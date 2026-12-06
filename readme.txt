@@ -60,6 +60,11 @@ Notes
   uses the Unicode ones.
 - Nothing is compressed: extraction copies the original files from the
   locations recorded in the list.
+- A list is a snapshot of names, sizes and dates. If an original was edited
+  after the list was made, copying it back still works: the current file is
+  copied even when its size no longer matches the list. The difference is
+  only written to %TEMP%\diskdir.log when DISKDIR_LOG is set. Rebuild the
+  list to bring its sizes and dates up to date.
 
 
 Credits

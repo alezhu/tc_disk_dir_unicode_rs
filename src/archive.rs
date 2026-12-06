@@ -805,17 +805,18 @@ pub(crate) unsafe fn process_file(
     }
     log_debug!("process_file: total bytes read={}", total_read);
 
-    // Verify that we read the expected number of bytes (if size is known).
-    // If the source is shorter than expected, the archive is truncated.
+    // The size in the catalog is what the source had when the catalog was
+    // created. The source may have been edited since, so a mismatch must not
+    // fail the extraction (the original diskdir never checked it either):
+    // copy what is actually there and record the difference in the log.
     if result == 0 && !cancelled {
         if let Some(expected) = ar.cur.size {
             if total_read != expected {
-                log_err!(
-                    "process_file: size mismatch: expected {} bytes, got {} bytes",
+                log_warn!(
+                    "process_file: size mismatch: expected {} bytes, got {} bytes, copying the source as is",
                     expected,
                     total_read
                 );
-                result = E_EREAD;
             }
         }
     }
@@ -965,6 +966,48 @@ mod tests {
             fs::read(dest.join("sub").join("file.txt")).unwrap(),
             b"payload"
         );
+    }
+
+    #[test]
+    fn test_extract_copies_source_with_different_size() {
+        // The catalog is a snapshot: the source may have been edited after it
+        // was created. A size mismatch is only logged; the current file must
+        // still be copied, both when it grew and when it shrank.
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("shorter.txt"), b"payload").unwrap();
+        fs::write(src_dir.join("longer.txt"), b"new").unwrap();
+
+        let archive_path = dir.path().join("catalog.txt");
+        let content = format!(
+            "{}\\{nl}shorter.txt\t99\t2024.01.15\t12:30:45{nl}longer.txt\t1\t2024.01.15\t12:30:45{nl}",
+            src_dir.to_string_lossy(),
+            nl = "\r\n"
+        );
+        fs::write(&archive_path, content).unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let dest = dir.path().join("out");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let results = unsafe {
+            with_archive(handle, |ar| {
+                let mut results = Vec::new();
+                while ar.next_entry().is_ok() {
+                    results.push(process_file(ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                }
+                results
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(results, vec![0, 0], "extraction failed with {results:?}");
+        assert_eq!(fs::read(dest.join("shorter.txt")).unwrap(), b"payload");
+        assert_eq!(fs::read(dest.join("longer.txt")).unwrap(), b"new");
     }
 
     // --- strip_entry_rel_path tests ---

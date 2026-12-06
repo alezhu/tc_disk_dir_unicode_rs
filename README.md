@@ -89,6 +89,13 @@ Folder names end with a backslash. Files are read from the source folder
 recorded in the list, so a catalog of a removable disk works again as soon as
 that disk is available.
 
+A catalog is a snapshot: it remembers where each original was and how large it
+was, not its contents. If an original was edited after the catalog was made,
+copying it out still works — you get the current file, even when its size no
+longer matches the list. The difference is only recorded in the plugin log
+(`%TEMP%\diskdir.log`, enabled with the `DISKDIR_LOG` environment variable).
+Rebuild the catalog to bring its sizes and dates up to date.
+
 ## Notes
 
 - Nothing is compressed: the list is a catalog, not a copy of your data.
