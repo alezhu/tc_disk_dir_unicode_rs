@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Copying files back from a catalog now works when the destination folder does not exist yet or its path is close to the Windows length limit.
 - After you point the plugin to a moved source folder once, it remembers the new base folder correctly and can copy all remaining files from there without asking for each file again.
 - An unexpected internal error in the plugin is reported as an operation error instead of closing Total Commander.
+- Opening a catalog reads the file once: it is no longer closed and reopened after the format check, so the catalog cannot change underneath the plugin while it is being opened.
 
 ## [1.0.0] - 2026-12-04
 

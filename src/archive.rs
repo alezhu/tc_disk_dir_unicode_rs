@@ -7,7 +7,7 @@
 //! Directory names end with '\'.
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::ptr::{self, addr_of_mut};
 
@@ -405,115 +405,116 @@ where
 /// Open archive and return handle (0 on error, code in `open_result`).
 pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
     log_debug!("open: name={}", name);
-    match File::open(&name) {
-        Ok(f) => {
-            let mut reader = BufReader::new(f);
-            let mut utf8 = false;
-            if let Ok(b) = reader.fill_buf() {
-                if b.starts_with(&UTF8_BOM) {
-                    utf8 = true;
-                    reader.consume(3);
-                    log_debug!("open: UTF-8 BOM detected");
-                }
-            }
-            // Peek first few lines to validate format before accepting.
-            // Format: optional first line without TAB (src_dir), then lines with TAB-separated fields.
-            let mut first_line = String::new();
-            let mut second_line = String::new();
-            let mut lines_read = 0;
-            let mut buf = Vec::new();
-            while lines_read < 2 {
-                match read_capped_line(&mut reader, &mut buf) {
-                    Ok(false) => break, // EOF
-                    Ok(true) => {
-                        if buf.is_empty() {
-                            continue; // skip empty lines
-                        }
-                        let line = if utf8 {
-                            String::from_utf8_lossy(&buf).into_owned()
-                        } else {
-                            ansi_to_string(&buf)
-                        };
-                        if lines_read == 0 {
-                            first_line = line;
-                        } else {
-                            second_line = line;
-                        }
-                        lines_read += 1;
-                    }
-                    Err(e) => {
-                        log_err!("open: read error during format validation: {}", e);
-                        *open_result = if e.kind() == io::ErrorKind::InvalidData {
-                            E_UNKNOWN_FORMAT
-                        } else {
-                            E_EREAD
-                        };
-                        return 0;
-                    }
-                }
-            }
-            // Validate: if first line has no TAB, it's optional src_dir, so second line must have TAB.
-            // If first line has TAB, it's the first entry.
-            // In either case, we need at least one line with the name<TAB>size separator.
-            let has_valid_entry = if first_line.contains('\t') {
-                validate_entry_line(&first_line)
-            } else if !second_line.is_empty() {
-                validate_entry_line(&second_line)
-            } else {
-                false
-            };
-            if !has_valid_entry {
-                log_warn!("open: invalid format, first_line={:?}, second_line={:?}", first_line, second_line);
-                *open_result = E_UNKNOWN_FORMAT;
-                return 0;
-            }
-            // Reopen file to reset position after format validation
-            drop(reader);
-            let f2 = match File::open(&name) {
-                Ok(f) => f,
-                Err(e) => {
-                    log_err!("open: failed to reopen file after validation: {}", e);
-                    *open_result = E_EOPEN;
-                    return 0;
-                }
-            };
-            let mut reader2 = BufReader::new(f2);
-            if utf8 {
-                if let Ok(buf) = reader2.fill_buf() {
-                    if buf.starts_with(&UTF8_BOM) && buf.len() >= UTF8_BOM.len() {
-                        reader2.consume(UTF8_BOM.len());
-                    }
-                }
-            }
-            let ar = Archive {
-                name,
-                reader: reader2,
-                utf8,
-                src_dir: String::new(),
-                source_line_seen: false,
-                last_cur_dir: String::new(),
-                cur: Entry { file_name: String::new(), is_dir: false, size: None, dos_time: -1 },
-                change_vol: None,
-                change_vol_w: None,
-                process_data: None,
-                process_data_w: None,
-                line_buf: Vec::new(),
-            };
-            // Generate a new handle key and store in registry
-            let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let handle = key as Handle;
-            if let Ok(mut reg) = registry().lock() {
-                reg.insert(key, Arc::new(Mutex::new(ar)));
-            }
-            log_debug!("open: success, handle={}", handle);
-            handle
-        }
+    let mut file = match File::open(&name) {
+        Ok(f) => f,
         Err(e) => {
             log_err!("open: failed to open file: {}", e);
             *open_result = E_EOPEN;
-            0
+            return 0;
+        }
+    };
+
+    // Peek first few lines to validate format before accepting.
+    // Format: optional first line without TAB (src_dir), then lines with TAB-separated fields.
+    let mut utf8 = false;
+    {
+        let mut reader = BufReader::new(&file);
+        if let Ok(b) = reader.fill_buf() {
+            if b.starts_with(&UTF8_BOM) {
+                utf8 = true;
+                reader.consume(3);
+                log_debug!("open: UTF-8 BOM detected");
+            }
+        }
+        let mut first_line = String::new();
+        let mut second_line = String::new();
+        let mut lines_read = 0;
+        let mut buf = Vec::new();
+        while lines_read < 2 {
+            match read_capped_line(&mut reader, &mut buf) {
+                Ok(false) => break, // EOF
+                Ok(true) => {
+                    if buf.is_empty() {
+                        continue; // skip empty lines
+                    }
+                    let line = if utf8 {
+                        String::from_utf8_lossy(&buf).into_owned()
+                    } else {
+                        ansi_to_string(&buf)
+                    };
+                    if lines_read == 0 {
+                        first_line = line;
+                    } else {
+                        second_line = line;
+                    }
+                    lines_read += 1;
+                }
+                Err(e) => {
+                    log_err!("open: read error during format validation: {}", e);
+                    *open_result = if e.kind() == io::ErrorKind::InvalidData {
+                        E_UNKNOWN_FORMAT
+                    } else {
+                        E_EREAD
+                    };
+                    return 0;
+                }
+            }
+        }
+        // Validate: if first line has no TAB, it's optional src_dir, so second line must have TAB.
+        // If first line has TAB, it's the first entry.
+        // In either case, we need at least one line with the name<TAB>size separator.
+        let has_valid_entry = if first_line.contains('\t') {
+            validate_entry_line(&first_line)
+        } else if !second_line.is_empty() {
+            validate_entry_line(&second_line)
+        } else {
+            false
+        };
+        if !has_valid_entry {
+            log_warn!("open: invalid format, first_line={:?}, second_line={:?}", first_line, second_line);
+            *open_result = E_UNKNOWN_FORMAT;
+            return 0;
         }
     }
+
+    // Reset file position to start after validation
+    if let Err(e) = file.seek(SeekFrom::Start(0)) {
+        log_err!("open: failed to seek to start after validation: {}", e);
+        *open_result = E_EREAD;
+        return 0;
+    }
+
+    // Create the final reader for the archive
+    let mut reader = BufReader::new(file);
+    if utf8 {
+        if let Ok(buf) = reader.fill_buf() {
+            if buf.starts_with(&UTF8_BOM) && buf.len() >= UTF8_BOM.len() {
+                reader.consume(UTF8_BOM.len());
+            }
+        }
+    }
+    let ar = Archive {
+        name,
+        reader,
+        utf8,
+        src_dir: String::new(),
+        source_line_seen: false,
+        last_cur_dir: String::new(),
+        cur: Entry { file_name: String::new(), is_dir: false, size: None, dos_time: -1 },
+        change_vol: None,
+        change_vol_w: None,
+        process_data: None,
+        process_data_w: None,
+        line_buf: Vec::new(),
+    };
+    // Generate a new handle key and store in registry
+    let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let handle = key as Handle;
+    if let Ok(mut reg) = registry().lock() {
+        reg.insert(key, Arc::new(Mutex::new(ar)));
+    }
+    log_debug!("open: success, handle={}", handle);
+    handle
 }
 
 /// Validate that a line looks like a diskdir entry: name<TAB>size<TAB>date<TAB>time
