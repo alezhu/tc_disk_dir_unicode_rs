@@ -49,8 +49,6 @@ pub const PK_CAPS_MULTIPLE: i32 = 4;
 pub const PK_CAPS_DELETE: i32 = 8;
 pub const PK_CAPS_OPTIONS: i32 = 16;
 
-pub const FILE_ATTRIBUTE_DIRECTORY: i32 = 0x10;
-
 // --------------------------------------------------------------- callbacks
 
 pub type ChangeVolProc = unsafe extern "system" fn(arc_name: *mut u8, mode: i32) -> i32;

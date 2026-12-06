@@ -10,7 +10,7 @@
 //! characters not representable in ANSI.
 //!
 //! Structure:
-//! - `ffi`      — ABI declarations (structs, constants, callbacks);
+//! - `wcxhead`  — ABI declarations (structs, constants, callbacks);
 //! - `constants` — implementation constants that are not part of the ABI;
 //! - `exports`  — extern function implementations, pointer marshaling only;
 //! - `archive`  — archive reading, headers, file extraction;
@@ -33,7 +33,7 @@ mod dos_time;
 mod encoding;
 mod exports;
 #[allow(dead_code)]
-mod ffi;
+mod wcxhead;
 mod logging;
 mod pack;
 mod temp_file;
@@ -203,7 +203,7 @@ mod integration_tests {
         let handle = open(archive_path.to_string_lossy().to_string(), &mut open_result);
 
         assert_eq!(handle, 0, "oversized archive must be rejected");
-        assert_eq!(open_result, crate::ffi::E_UNKNOWN_FORMAT);
+        assert_eq!(open_result, crate::wcxhead::E_UNKNOWN_FORMAT);
     }
 
     /// Records names passed to the pack progress callback.
@@ -275,7 +275,7 @@ mod integration_tests {
 
         assert_eq!(
             result,
-            crate::ffi::E_NO_FILES,
+            crate::wcxhead::E_NO_FILES,
             "empty item list must return E_NO_FILES"
         );
         assert!(
@@ -334,7 +334,7 @@ mod integration_tests {
         let items = vec!["missing.txt".to_string(), "also_missing.txt".to_string()];
         let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
 
-        assert_eq!(result, crate::ffi::E_NO_FILES);
+        assert_eq!(result, crate::wcxhead::E_NO_FILES);
         assert_eq!(
             fs::read(&packed_file).unwrap(),
             previous,
@@ -405,7 +405,7 @@ mod integration_tests {
         let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
         set_process_data(None);
 
-        assert_eq!(result, crate::ffi::E_EABORTED);
+        assert_eq!(result, crate::wcxhead::E_EABORTED);
         assert_eq!(
             fs::read(&packed_file).unwrap(),
             previous,
@@ -475,7 +475,7 @@ mod integration_tests {
         let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_eq!(handle, 0, "Expected failure for non-existent file");
-        assert_eq!(open_result, crate::ffi::E_EOPEN, "Expected E_EOPEN error code");
+        assert_eq!(open_result, crate::wcxhead::E_EOPEN, "Expected E_EOPEN error code");
         println!("SUCCESS: Got expected error, open_result={}", open_result);
 
         // Check log file

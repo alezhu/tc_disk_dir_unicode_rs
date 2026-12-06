@@ -11,10 +11,10 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::ptr::{self, addr_of_mut};
 
-use crate::constants::{CHUNK_SIZE, UTF8_BOM};
+use crate::constants::{CHUNK_SIZE, UTF8_BOM, FILE_ATTRIBUTE_DIRECTORY};
 use crate::dos_time::{parse_dos_time, set_file_dos_time_by_handle};
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
-use crate::ffi::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
+use crate::wcxhead::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
 use crate::temp_file::create_unique_temp;
 use crate::{log_debug, log_err, log_warn};
 
@@ -881,7 +881,7 @@ mod tests {
         strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
-    use crate::ffi::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
+    use crate::wcxhead::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
     use std::fs;
     use std::sync::Mutex;
 

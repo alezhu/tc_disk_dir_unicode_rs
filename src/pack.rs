@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use crate::constants::UTF8_BOM;
 use crate::dos_time::local_systemtime_from_filetime;
 use crate::encoding::{ansi_representable, string_to_ansi, wide};
-use crate::ffi::{
+use crate::wcxhead::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES,
 };
 

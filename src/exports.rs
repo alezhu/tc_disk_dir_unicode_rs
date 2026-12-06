@@ -13,7 +13,7 @@ use crate::archive::{
     close, fill_header, fill_header_ex, fill_header_ex_w, open, process_file, with_archive,
 };
 use crate::encoding::{ansi_list, cstr, opt_cstr, opt_wstr, wide, wide_list, wstr};
-use crate::ffi::*;
+use crate::wcxhead::*;
 use crate::logging::init;
 use crate::{log_debug, log_err};
 use crate::pack;
