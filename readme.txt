@@ -65,6 +65,10 @@ Notes
   copied even when its size no longer matches the list. The difference is
   only written to %TEMP%\diskdir.log when DISKDIR_LOG is set. Rebuild the
   list to bring its sizes and dates up to date.
+- Move vs Copy: Pressing F6 (Move) in Total Commander still just creates a catalog.
+  This plugin never deletes original files — it only records their names, sizes
+  and dates. This is safe for directories, but if you expected files to be moved,
+  they won't be.
 
 
 Credits
