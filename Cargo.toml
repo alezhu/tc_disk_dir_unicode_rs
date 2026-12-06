@@ -2,7 +2,7 @@
 name = "tc_diskdir_unicode"
 version = "1.0.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.93.1"
 
 [lib]
 name = "tc_diskdir_unicode"
@@ -19,7 +19,7 @@ windows-sys = { version = "0.101.0", features = [
 
 [dev-dependencies]
 tempfile = "3.10"
-serial_test = "3.0"
+serial_test = "4.0"
 
 [profile.release]
 opt-level = "z"
