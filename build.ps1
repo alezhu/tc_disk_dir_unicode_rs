@@ -1,23 +1,23 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Собирает 32- и 64-битную версии плагина Total Commander с динамической и статической линковкой CRT.
+    Builds 32-bit and 64-bit versions of the Total Commander plugin with dynamic and static CRT linking.
 
 .DESCRIPTION
-    Собирает cdylib для i686 (32 бита) и x86_64 (64 бита) в два режима:
-    - static: с линковкой CRT статически (+crt-static) — самодостаточная DLL, без зависимостей от VCRUNTIME
-    - dynamic: с линковкой CRT динамически (-crt-static) — минимальный размер, требует установленного Visual C++ Redistributable
-    Результаты кладутся в target\<mode>\<трипл>\release\tc_diskdir_unicode.dll.
-    Готовые архивы для установки собирает publish.ps1.
+    Builds cdylib for i686 (32-bit) and x86_64 (64-bit) in two modes:
+    - static: with CRT linked statically (+crt-static) — self-contained DLL, no VCRUNTIME dependencies
+    - dynamic: with CRT linked dynamically (-crt-static) — minimal size, requires Visual C++ Redistributable
+    Results are placed in target\<mode>\<triple>\release\tc_diskdir_unicode.dll.
+    Ready-to-install archives are created by publish.ps1.
 
 .PARAMETER DebugBuild
-    Собрать debug-профиль вместо release.
+    Build debug profile instead of release.
 
 .PARAMETER StaticOnly
-    Собрать только версию со статической линковкой CRT.
+    Build only the static CRT linked version.
 
 .PARAMETER DynamicOnly
-    Собрать только версию с динамической линковкой CRT.
+    Build only the dynamic CRT linked version.
 
 .EXAMPLE
     .\build.ps1
