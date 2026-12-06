@@ -274,9 +274,19 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         }
     };
 
+    // Normalize SrcPath to ensure it ends with a backslash.
+    // TC always provides it with one, but this guards against malformed input.
+    let src = if !src.is_empty() && !src.ends_with('\\') {
+        let mut s = src.to_owned();
+        s.push('\\');
+        s
+    } else {
+        src.to_owned()
+    };
+
     // Write SrcPath as first line if provided.
     if !src.is_empty() {
-        if !writer.write_line(src) {
+        if !writer.write_line(&src) {
             let _ = fs::remove_file(writer.tmp_path());
             log_err!("pack_files: write error (src line)");
             return E_EWRITE;
