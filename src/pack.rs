@@ -134,7 +134,8 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
         if is_dir {
             rel.push('\\');
         } else if !src.is_empty() {
-            // save only filename
+            // In the DiskDir format, the most recent directory record supplies
+            // the relative path for the file basenames that follow it.
             if let Some(i) = rel.rfind('\\') {
                 rel = rel[i + 1..].to_owned();
             }
