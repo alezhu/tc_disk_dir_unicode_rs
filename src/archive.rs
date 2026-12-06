@@ -583,6 +583,44 @@ pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, 
 
 // ------------------------------------------------------------- extraction
 
+/// Derive the new base directory from a successfully opened source path by
+/// stripping the entry's full relative path from it.
+///
+/// The catalogue stores only the base directory; every entry path is built as
+/// `src_dir + relative_path`. When the user relocates the tree and supplies
+/// the full path of one entry, the new base is the opened path without that
+/// entry's relative part, e.g. `E:\Photos\trip\1.jpg` minus `trip\1.jpg`
+/// gives `E:\Photos\`.
+///
+/// Returns `None` when the opened path does not end with the relative path at a
+/// directory boundary, so an unrelated path never replaces the base.
+fn strip_entry_rel_path(opened: &str, rel_path: &str) -> Option<String> {
+    let rel = rel_path.trim_start_matches(['\\', '/']);
+    if rel.is_empty() {
+        return None;
+    }
+    let split = opened.len().checked_sub(rel.len())?;
+    if !opened.is_char_boundary(split) {
+        return None;
+    }
+    let (base, tail) = opened.split_at(split);
+    if tail.to_lowercase() != rel.to_lowercase() {
+        return None;
+    }
+    // Keep the base meaningful: the relative path must start at a directory
+    // boundary ("E:\PhotosX" is not a base for "1.jpg" in "E:\PhotosX1.jpg").
+    if base.is_empty() || !base.ends_with(['\\', '/']) {
+        return None;
+    }
+    let mut base = base.to_owned();
+    // src_dir is concatenated with the relative path, so it must end with a
+    // backslash.
+    if !base.ends_with('\\') {
+        base.push('\\');
+    }
+    Some(base)
+}
+
 /// ProcessFile / ProcessFileW: extract or test current entry.
 pub(crate) unsafe fn process_file(
     ar: &mut Archive,
@@ -629,9 +667,29 @@ pub(crate) unsafe fn process_file(
     log_debug!("process_file: source path={}", src_path);
     const MAX_VOLUME_RETRIES: u32 = 3;
     let mut retries = 0;
+    let mut asked_path = false;
     let mut src = loop {
         match File::open(&src_path) {
-            Ok(f) => break f,
+            Ok(f) => {
+                // The user supplied a new location: remember it for the
+                // following entries. Strip the entry's full relative path from
+                // the opened path instead of taking its parent, otherwise the
+                // rest of the relative path would be duplicated for the next
+                // file (e.g. base "E:\Photos\trip\" + "trip\2.jpg").
+                if asked_path {
+                    match strip_entry_rel_path(&src_path, &ar.cur.file_name) {
+                        Some(base) => {
+                            log_debug!("process_file: new src_dir={}", base);
+                            ar.src_dir = base;
+                        }
+                        None => log_debug!(
+                            "process_file: opened path {} does not end with relative path {}, keeping src_dir={}",
+                            src_path, ar.cur.file_name, ar.src_dir
+                        ),
+                    }
+                }
+                break f;
+            }
             Err(e) => {
                 log_warn!("process_file: failed to open source {}: {}", src_path, e);
                 if retries >= MAX_VOLUME_RETRIES {
@@ -647,12 +705,7 @@ pub(crate) unsafe fn process_file(
                     Some(new_path) => {
                         log_debug!("process_file: new source path from user: {}", new_path);
                         src_path = new_path;
-                        if let Some(parent) = Path::new(&src_path).parent() {
-                            ar.src_dir = parent.to_string_lossy().into_owned();
-                            if !ar.src_dir.is_empty() && !ar.src_dir.ends_with('\\') {
-                                ar.src_dir.push('\\');
-                            }
-                        }
+                        asked_path = true;
                     }
                 }
             }
@@ -781,9 +834,11 @@ pub(crate) unsafe fn process_file(
 mod tests {
     use super::{
         close, find_unc_root_end, open, process_file, read_capped_line, strip_drive,
-        strip_drive_letter_prefix, unescape_filename, with_archive, PK_EXTRACT, MAX_LINE_BYTES,
+        strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
+        MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
     use std::fs;
+    use std::sync::Mutex;
 
     #[test]
     fn test_extract_creates_missing_destination_directory() {
@@ -820,6 +875,141 @@ mod tests {
         assert_eq!(
             fs::read(dest.join("sub").join("file.txt")).unwrap(),
             b"payload"
+        );
+    }
+
+    // --- strip_entry_rel_path tests ---
+
+    #[test]
+    fn test_strip_entry_rel_path_returns_base() {
+        // Relocated tree: strip the whole relative path, not just the parent.
+        assert_eq!(
+            strip_entry_rel_path(r"E:\Photos\trip\1.jpg", r"trip\1.jpg").as_deref(),
+            Some(r"E:\Photos\")
+        );
+    }
+
+    #[test]
+    fn test_strip_entry_rel_path_adds_trailing_separator() {
+        assert_eq!(
+            strip_entry_rel_path(r"E:\Photos\trip\1.jpg", r"trip\1.jpg").as_deref(),
+            Some(r"E:\Photos\")
+        );
+        assert_eq!(
+            strip_entry_rel_path(r"E:\Photos\trip\sub\1.jpg", r"trip\sub\1.jpg").as_deref(),
+            Some(r"E:\Photos\")
+        );
+    }
+
+    #[test]
+    fn test_strip_entry_rel_path_keeps_nested_base() {
+        assert_eq!(
+            strip_entry_rel_path(r"E:\Backup\Photos\trip\1.jpg", r"trip\1.jpg").as_deref(),
+            Some(r"E:\Backup\Photos\")
+        );
+    }
+
+    #[test]
+    fn test_strip_entry_rel_path_is_case_insensitive() {
+        assert_eq!(
+            strip_entry_rel_path(r"e:\photos\Trip\1.JPG", r"trip\1.jpg").as_deref(),
+            Some(r"e:\photos\")
+        );
+    }
+
+    #[test]
+    fn test_strip_entry_rel_path_ignores_leading_separator() {
+        assert_eq!(
+            strip_entry_rel_path(r"E:\Photos\trip\1.jpg", r"\trip\1.jpg").as_deref(),
+            Some(r"E:\Photos\")
+        );
+    }
+
+    #[test]
+    fn test_strip_entry_rel_path_rejects_mismatched_suffix() {
+        // The opened path is not this entry: base must stay unchanged.
+        assert_eq!(
+            strip_entry_rel_path(r"E:\Photos\trip\2.jpg", r"trip\1.jpg"),
+            None
+        );
+        // No separator before the relative part ("X1.jpg" is a different file).
+        assert_eq!(strip_entry_rel_path(r"E:\PhotosX1.jpg", r"1.jpg"), None);
+        // The entry path itself without a base is not a base directory.
+        assert_eq!(strip_entry_rel_path(r"trip\1.jpg", r"trip\1.jpg"), None);
+        assert_eq!(strip_entry_rel_path(r"E:\Photos\trip\1.jpg", ""), None);
+    }
+
+    // --- volume change (relocated tree) ---
+
+    /// Root the test callback redirects the stale base to.
+    static RELOCATED_ROOT: Mutex<String> = Mutex::new(String::new());
+
+    /// Stale base stored in the catalogue; it never exists on disk.
+    const STALE_ROOT: &str = r"Z:\no-such-volume\";
+
+    /// ChangeVolProcW-like ANSI callback: redirect the stale base to the
+    /// temporary directory while keeping the relative path TC appended.
+    unsafe extern "system" fn relocate_volume(arc_name: *mut u8, mode: i32) -> i32 {
+        if mode != PK_VOL_ASK {
+            return 0;
+        }
+        let asked = super::cstr(arc_name);
+        let root = match RELOCATED_ROOT.lock() {
+            Ok(root) => root.clone(),
+            Err(_) => return 0,
+        };
+        let tail = asked.strip_prefix(STALE_ROOT).unwrap_or(asked.as_str());
+        super::copy_ansi(arc_name, MAX_PATH_ANSI, &format!("{root}{tail}"));
+        1
+    }
+
+    #[test]
+    fn test_volume_change_updates_base_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("Photos");
+        fs::create_dir_all(photos.join("trip")).unwrap();
+        fs::write(photos.join("trip").join("1.jpg"), b"first").unwrap();
+        fs::write(photos.join("trip").join("2.jpg"), b"second").unwrap();
+
+        let mut relocated = photos.to_string_lossy().into_owned();
+        relocated.push('\\');
+        *RELOCATED_ROOT.lock().unwrap() = relocated.clone();
+
+        let archive_path = dir.path().join("catalog.txt");
+        let content = format!(
+            "{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.01.15\t12:30:45\r\ntrip\\2.jpg\t6\t2024.01.15\t12:30:45\r\n"
+        );
+        fs::write(&archive_path, content).unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let dest = dir.path().join("out");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let (results, src_dir) = unsafe {
+            with_archive(handle, |ar| {
+                ar.set_change_vol(Some(relocate_volume));
+                let mut results = Vec::new();
+                for _ in 0..2 {
+                    ar.next_entry().unwrap();
+                    results.push(process_file(ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                }
+                (results, ar.src_dir.clone())
+            })
+            .unwrap()
+        };
+        close(handle);
+        *RELOCATED_ROOT.lock().unwrap() = String::new();
+
+        assert_eq!(results, vec![0, 0], "extraction failed: {results:?}");
+        // The first file came from the callback; the base must be the tree
+        // root, not the immediate parent of the relocated file.
+        assert_eq!(src_dir, relocated);
+        assert_eq!(fs::read(dest.join("trip").join("1.jpg")).unwrap(), b"first");
+        assert_eq!(
+            fs::read(dest.join("trip").join("2.jpg")).unwrap(),
+            b"second"
         );
     }
 

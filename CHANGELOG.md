@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Creating a catalog over an existing file replaces it, and a failed or cancelled run leaves the previous catalog intact.
 - When none of the selected items can be read while creating a catalog, an error is reported and the previous catalog is kept instead of being replaced by a list that cannot be opened.
 - Copying files back from a catalog now works when the destination folder does not exist yet or its path is close to the Windows length limit.
+- After you point the plugin to a moved source folder once, it remembers the new base folder correctly and can copy all remaining files from there without asking for each file again.
 
 ## [1.0.0] - 2026-12-04
 
