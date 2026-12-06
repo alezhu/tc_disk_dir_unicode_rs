@@ -144,3 +144,28 @@ pub struct OpenArchiveDataW {
     pub(crate) cmt_size: i32,
     pub(crate) cmt_state: i32,
 }
+
+// Compile-time size assertions for ABI compatibility with packed WCX headers.
+// The original C header (wcxhead.h) has no #pragma pack, while the Pascal header
+// (wcxhead.pas) uses packed records. On x86 there is no difference; on x64 only
+// the unused Cmt* field offsets differ. These assertions ensure the Rust layout
+// matches the packed Pascal layout used by Total Commander.
+//
+// Sizes calculated with #[repr(C, packed(1))]:
+// HeaderData:       260+260 + 11*i32 + ptr + 3*i32 = 520 + 44 + 4/8 + 12 = 572/576
+// HeaderDataEx:     3*1024 + 14*i32 + ptr = 3072 + 56 + 4/8 = 3132/3136
+// HeaderDataExW:    2*2048 + 1024 + 14*i32 + ptr = 4096+1024 + 56 + 4/8 = 5180/5184
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<HeaderData>() == 572);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<HeaderData>() == 576);
+
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<HeaderDataEx>() == 3132);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<HeaderDataEx>() == 3136);
+
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<HeaderDataExW>() == 5180);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<HeaderDataExW>() == 5184);
