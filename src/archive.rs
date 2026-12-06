@@ -678,8 +678,10 @@ pub(crate) unsafe fn process_file(
     if operation == PK_EXTRACT {
         match dest_name {
             Some(n) => trg.push_str(&n),
-            // as in original: full relative path is appended
-            None => trg.push_str(&ar.cur.file_name),
+            // as in original: full relative path is appended.
+            // Trim a leading separator so a name like "\dir\file" appended to a
+            // target dir ending with '\' does not produce a doubled '\\'.
+            None => trg.push_str(ar.cur.file_name.trim_start_matches(['\\', '/'])),
         }
     }
     log_debug!("process_file: target path={}", trg);
@@ -695,8 +697,11 @@ pub(crate) unsafe fn process_file(
         return 0;
     }
 
-    // Source file (ask user for new path on failure)
-    let mut src_path = format!("{}{}", ar.src_dir, ar.cur.file_name);
+    // Source file (ask user for new path on failure).
+    // Trim a leading separator from the entry name: src_dir already ends with
+    // '\', so a name like "\dir\file" would otherwise yield "C:\\dir\\file"
+    // (Windows normalizes it, but the doubled '\\' leaks into logs).
+    let mut src_path = format!("{}{}", ar.src_dir, ar.cur.file_name.trim_start_matches(['\\', '/']));
     log_debug!("process_file: source path={}", src_path);
     const MAX_VOLUME_RETRIES: u32 = 3;
     let mut retries = 0;
@@ -1097,6 +1102,10 @@ mod tests {
     /// Root the test callback redirects the stale base to.
     static RELOCATED_ROOT: Mutex<String> = Mutex::new(String::new());
 
+    /// Source paths observed by the volume-change callback; used to assert no
+    /// doubled backslash is produced for entry names with a leading '\'.
+    static ASKED_SOURCE_PATHS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
     /// Stale base stored in the catalogue; it never exists on disk.
     const STALE_ROOT: &str = r"Z:\no-such-volume\";
 
@@ -1107,6 +1116,25 @@ mod tests {
             return 0;
         }
         let asked = super::cstr(arc_name);
+        let root = match RELOCATED_ROOT.lock() {
+            Ok(root) => root.clone(),
+            Err(_) => return 0,
+        };
+        let tail = asked.strip_prefix(STALE_ROOT).unwrap_or(asked.as_str());
+        super::copy_ansi(arc_name, MAX_PATH_ANSI, &format!("{root}{tail}"));
+        1
+    }
+
+    /// ChangeVol callback that mirrors `relocate_volume` while recording the
+    /// exact path TC asked about, so the test can assert on it.
+    unsafe extern "system" fn capture_volume(arc_name: *mut u8, mode: i32) -> i32 {
+        if mode != PK_VOL_ASK {
+            return 0;
+        }
+        let asked = super::cstr(arc_name);
+        if let Ok(mut log) = ASKED_SOURCE_PATHS.lock() {
+            log.push(asked.to_owned());
+        }
         let root = match RELOCATED_ROOT.lock() {
             Ok(root) => root.clone(),
             Err(_) => return 0,
@@ -1163,6 +1191,62 @@ mod tests {
         assert_eq!(
             fs::read(dest.join("trip").join("2.jpg")).unwrap(),
             b"second"
+        );
+    }
+
+    /// Regression test: an entry name with a leading '\' concatenated with a
+    /// `src_dir` that already ends with '\' must not produce a doubled '\\'.
+    /// Windows normalizes `Z:\dir\\file.txt`, but the doubled separator leaks
+    /// into the path passed to the volume-change callback and into logs.
+    #[test]
+    fn test_process_file_no_doubled_separator_for_leading_backslash_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("Photos");
+        fs::create_dir_all(photos.join("trip")).unwrap();
+        fs::write(photos.join("trip").join("1.jpg"), b"first").unwrap();
+        fs::write(photos.join("trip").join("2.jpg"), b"second").unwrap();
+
+        let mut relocated = photos.to_string_lossy().into_owned();
+        relocated.push('\\');
+        *RELOCATED_ROOT.lock().unwrap() = relocated.clone();
+        ASKED_SOURCE_PATHS.lock().unwrap().clear();
+
+        let archive_path = dir.path().join("catalog.txt");
+        // First line without TAB is the source dir; entry names carry a leading '\'.
+        let content = format!(
+            "{STALE_ROOT}\r\n\\trip\\1.jpg\t5\t2024.01.15\t12:30:45\r\n\\trip\\2.jpg\t6\t2024.01.15\t12:30:45\r\n"
+        );
+        fs::write(&archive_path, content).unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let dest = dir.path().join("out");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let results = unsafe {
+            with_archive(handle, |ar| {
+                ar.set_change_vol(Some(capture_volume));
+                let mut results = Vec::new();
+                for _ in 0..2 {
+                    ar.next_entry().unwrap();
+                    results.push(process_file(ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                }
+                results
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(results, vec![0, 0], "extraction failed: {results:?}");
+        assert_eq!(fs::read(dest.join("trip").join("1.jpg")).unwrap(), b"first");
+        assert_eq!(fs::read(dest.join("trip").join("2.jpg")).unwrap(), b"second");
+
+        // No observed source path may contain a doubled backslash.
+        let asked = ASKED_SOURCE_PATHS.lock().unwrap();
+        assert!(
+            asked.iter().all(|p| !p.contains("\\\\")),
+            "source path contained doubled backslash: {asked:?}"
         );
     }
 

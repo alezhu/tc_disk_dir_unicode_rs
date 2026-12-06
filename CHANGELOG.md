@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Double backslash no longer appears in source paths when an entry name has a leading separator and src_dir already ends with a backslash (Windows normalises it, but it was ugly in logs and leaked into volume-change callbacks).
 - Opening a malformed catalog file no longer consumes unbounded memory.
 - A plain text file is no longer opened as a catalog: an entry without the TAB separator is rejected instead of being shown as a file name.
 - Creating a catalog with nothing selected now reports an error instead of writing an empty file.
