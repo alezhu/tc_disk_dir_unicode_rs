@@ -160,7 +160,6 @@ mod mem {
     use std::collections::{HashMap, HashSet};
     use std::io::{self, BufRead, Read, Write};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::SystemTime;
 
@@ -283,16 +282,6 @@ mod mem {
             self.lock().faults.read_error_after = Some(bytes);
         }
 
-        /// Enable read error injection on existing readers.
-        /// The readers check a shared atomic counter that can be updated after opening.
-        /// Enable read error injection for future readers.
-        /// Readers check the shared atomic limit on each read operation.
-        #[allow(dead_code)]
-        pub(crate) fn enable_read_error(&self) {
-            // No-op: readers already check the shared atomic limit on each read.
-            // This method exists for API clarity.
-        }
-
         pub(crate) fn fail_write_after(&self, bytes: usize) {
             self.lock().faults.write_error_after = Some(bytes);
         }
@@ -342,6 +331,19 @@ mod mem {
         )
     }
 
+    /// Convert a [`SystemTime`] to the FILETIME value the plugin reads from
+    /// `MetadataExt::last_write_time`: 100 ns ticks since 1601-01-01 UTC.
+    /// Times before the Unix epoch are clamped to the Unix epoch.
+    fn systemtime_to_filetime(time: SystemTime) -> u64 {
+        // 11644473600 s between 1601-01-01 and 1970-01-01, in 100 ns ticks.
+        const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+        let nanos = time
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        nanos / 100 + UNIX_EPOCH_TICKS
+    }
+
     impl Fs for MemFs {
         type Reader = MemReader;
         type Writer = MemWriter;
@@ -357,9 +359,7 @@ mod mem {
                 data: entry.data,
                 pos: 0,
                 consumed: 0,
-                read_error_limit: Arc::new(AtomicUsize::new(
-                    state.faults.read_error_after.unwrap_or(usize::MAX),
-                )),
+                read_error_limit: state.faults.read_error_after.unwrap_or(usize::MAX),
             })
         }
 
@@ -429,21 +429,10 @@ mod mem {
         fn metadata(&self, path: &Path) -> io::Result<FsMetadata> {
             let state = self.lock();
             if let Some(entry) = state.files.get(path) {
-                // Convert SystemTime to u64 (100ns intervals since 1601)
-                // For simplicity, we'll use a simple conversion
-                let last_write = entry
-                    .last_write_time
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0);
-                // Convert Unix time (1970) to FILETIME (1601) - 11644473600 seconds difference
-                // 1 second = 1_000_000_000 ns = 10_000_000 * 100ns intervals
-                const UNIX_TO_FILETIME_OFFSET: u64 = 116444736000000000;
-                let filetime = (last_write / 100) + UNIX_TO_FILETIME_OFFSET;
                 return Ok(FsMetadata {
                     is_dir: false,
                     len: entry.data.len() as u64,
-                    last_write_time: filetime,
+                    last_write_time: systemtime_to_filetime(entry.last_write_time),
                 });
             }
             if state.dirs.contains(path) {
@@ -466,7 +455,8 @@ mod mem {
         data: Vec<u8>,
         pos: usize,
         consumed: usize,
-        read_error_limit: Arc<AtomicUsize>,
+        /// Byte offset at which reading starts to fail; `usize::MAX` never fails.
+        read_error_limit: usize,
     }
 
     impl Read for MemReader {
@@ -481,15 +471,15 @@ mod mem {
 
     impl BufRead for MemReader {
         fn fill_buf(&mut self) -> io::Result<&[u8]> {
-            let limit = self.read_error_limit.load(Ordering::Relaxed);
-            if limit != usize::MAX {
-                if self.consumed >= limit && self.pos < self.data.len() {
-                    return Err(io::Error::other("injected read error"));
-                }
-                let end = self.data.len().min(self.pos + (limit - self.consumed));
-                return Ok(&self.data[self.pos..end]);
+            let limit = self.read_error_limit;
+            if limit == usize::MAX {
+                return Ok(&self.data[self.pos..]);
             }
-            Ok(&self.data[self.pos..])
+            if self.consumed >= limit && self.pos < self.data.len() {
+                return Err(io::Error::other("injected read error"));
+            }
+            let end = self.data.len().min(self.pos + (limit - self.consumed));
+            Ok(&self.data[self.pos..end])
         }
 
         fn consume(&mut self, amt: usize) {
@@ -666,20 +656,53 @@ mod mem {
         }
 
         #[test]
-        fn mem_fs_read_error_can_be_enabled_after_open() {
+        fn mem_fs_metadata_reports_modification_time_as_filetime() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+
+            // FILETIME counts 100 ns ticks since 1601-01-01, which is
+            // 11644473600 s before the Unix epoch, so +1 s adds 10^7 ticks.
+            let path = dir.join("timed.txt");
+            fs.put_file_with_time(
+                path.clone(),
+                b"data",
+                UNIX_EPOCH + std::time::Duration::from_secs(1),
+            );
+            assert_eq!(
+                fs.metadata(&path).unwrap().last_write_time,
+                11_644_473_601 * 10_000_000
+            );
+
+            // A time before the Unix epoch cannot be represented and is
+            // clamped to the epoch itself.
+            let ancient = dir.join("ancient.txt");
+            fs.put_file_with_time(
+                ancient.clone(),
+                b"data",
+                UNIX_EPOCH - std::time::Duration::from_secs(1),
+            );
+            assert_eq!(
+                fs.metadata(&ancient).unwrap().last_write_time,
+                11_644_473_600 * 10_000_000
+            );
+        }
+
+        #[test]
+        fn mem_fs_read_error_applies_only_to_readers_opened_afterwards() {
             let fs = MemFs::new();
             let dir = Path::new("root");
             fs.create_dir_all(dir).unwrap();
             let file = dir.join("data.bin");
             fs.put_file(file.clone(), b"0123456789");
 
-            // Open reader without error
+            // A reader opened before the fault is not affected by it.
             let mut reader = fs.open_read(&file).unwrap();
             let mut buf = Vec::new();
             assert!(reader.read_to_end(&mut buf).is_ok());
             assert_eq!(buf, b"0123456789");
 
-            // Now enable read error and try again with a new reader
+            // A reader opened afterwards fails once it reaches the limit.
             fs.fail_read_after(4);
             let mut reader2 = fs.open_read(&file).unwrap();
             let mut buf2 = Vec::new();
