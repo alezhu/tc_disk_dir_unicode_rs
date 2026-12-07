@@ -34,12 +34,110 @@ fn ffi_guard<T>(on_panic: T, body: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Shared body of the ANSI and Unicode OpenArchive exports: opens the catalog
+/// and returns (handle, open_result). `name` is `None` when the data pointer
+/// was unreadable.
+fn open_archive_impl(name: Option<String>, log_name: &str) -> (Handle, i32) {
+    init();
+    let name = name.unwrap_or_default();
+    log_debug!("{}: arc_name={:?}", log_name, name);
+    let mut open_result = 0;
+    let h = open_real(name, &mut open_result);
+    // Per WCX spec open_result = 0 on success, else error code.
+    let open_result_val = if h == 0 { open_result } else { 0 };
+    log_debug!(
+        "{}: handle={}, open_result={}",
+        log_name,
+        h,
+        open_result_val
+    );
+    (h, open_result_val)
+}
+
+/// Shared body of the header-reading exports (ReadHeader / ReadHeaderEx /
+/// ReadHeaderExW). `fill` writes the entry into the caller-provided struct.
+fn read_header_impl<D>(
+    h: Handle,
+    data: *mut D,
+    log_name: &str,
+    fill: impl FnOnce(&crate::archive::Archive, *mut D, &crate::archive::Entry),
+) -> i32 {
+    if data.is_null() {
+        log_debug!("{}: null data pointer", log_name);
+        return E_BAD_DATA;
+    }
+    with_archive(h, |ar| {
+        let e = match ar.next_entry() {
+            Ok(e) => e,
+            Err(c) => return c,
+        };
+        fill(ar, data, &e);
+        0
+    })
+    .unwrap_or(E_BAD_ARCHIVE)
+}
+
+/// Shared body of the ProcessFile exports.
+fn process_file_impl(
+    h: Handle,
+    operation: i32,
+    dest_path: Option<String>,
+    dest_name: Option<String>,
+) -> i32 {
+    with_archive(h, |ar| unsafe {
+        process_file(&RealFs, ar, operation, dest_path, dest_name)
+    })
+    .unwrap_or(E_BAD_ARCHIVE)
+}
+
+/// Shared body of the PackFiles exports. `packed_file` is `None` when the
+/// pointer was null or unreadable.
+fn pack_files_impl(
+    packed_file: Option<String>,
+    src_path: Option<String>,
+    add_list: Vec<String>,
+    log_name: &str,
+) -> i32 {
+    init();
+    let Some(packed_file) = packed_file else {
+        log_debug!("{}: null packed_file pointer", log_name);
+        return E_BAD_DATA;
+    };
+    pack::pack_files(
+        &RealFs,
+        &packed_file,
+        &src_path.unwrap_or_default(),
+        &add_list,
+    )
+}
+
+/// Shared body of the callback-setter exports: applies `apply_archive` to the
+/// archive handle (a no-op for unknown/invalid handles).
+fn set_callback_impl(h: Handle, apply_archive: impl FnOnce(&mut crate::archive::Archive)) -> i32 {
+    with_archive(h, apply_archive);
+    0
+}
+
+/// Shared body of the `SetProcessDataProc` exports, which also handle the
+/// packer pseudo-handle (-1).
+fn set_process_data_impl(
+    h: Handle,
+    apply_archive: impl FnOnce(&mut crate::archive::Archive),
+    apply_packer: impl FnOnce(),
+) -> i32 {
+    if h == -1 {
+        apply_packer();
+    } else {
+        with_archive(h, apply_archive);
+    }
+    0
+}
+
 // ------------------------------------------------------ export: ANSI
 
 #[no_mangle]
 pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle {
     ffi_guard(0, || {
-        init();
         if data.is_null() {
             log_debug!("OpenArchive: null data pointer");
             return 0;
@@ -47,14 +145,8 @@ pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle 
         let d = &mut *data;
         // Total Commander always supplies a name, but a null pointer must not
         // reach the C-string reader.
-        let name = opt_cstr(d.arc_name).unwrap_or_default();
-        log_debug!("OpenArchive: arc_name={:?}", name);
-        let mut open_result = 0;
-        let h = open_real(name, &mut open_result);
-        // Per WCX spec open_result = 0 on success, else error code.
-        let open_result_val = if h == 0 { open_result } else { 0 };
-        d.open_result = open_result_val;
-        log_debug!("OpenArchive: handle={}, open_result={}", h, open_result_val);
+        let (h, open_result) = open_archive_impl(opt_cstr(d.arc_name), "OpenArchive");
+        d.open_result = open_result;
         h
     })
 }
@@ -70,38 +162,18 @@ pub unsafe extern "system" fn CloseArchive(h: Handle) -> i32 {
 #[no_mangle]
 pub unsafe extern "system" fn ReadHeader(h: Handle, data: *mut HeaderData) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        if data.is_null() {
-            log_debug!("ReadHeader: null data pointer");
-            return E_BAD_DATA;
-        }
-        with_archive(h, |ar| {
-            let e = match ar.next_entry() {
-                Ok(e) => e,
-                Err(c) => return c,
-            };
-            fill_header(data, ar.name(), &e);
-            0
+        read_header_impl(h, data, "ReadHeader", |ar, data, e| {
+            fill_header(data, ar.name(), e)
         })
-        .unwrap_or(E_BAD_ARCHIVE)
     })
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn ReadHeaderEx(h: Handle, data: *mut HeaderDataEx) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        if data.is_null() {
-            log_debug!("ReadHeaderEx: null data pointer");
-            return E_BAD_DATA;
-        }
-        with_archive(h, |ar| {
-            let e = match ar.next_entry() {
-                Ok(e) => e,
-                Err(c) => return c,
-            };
-            fill_header_ex(data, ar.name(), &e);
-            0
+        read_header_impl(h, data, "ReadHeaderEx", |ar, data, e| {
+            fill_header_ex(data, ar.name(), e)
         })
-        .unwrap_or(E_BAD_ARCHIVE)
     })
 }
 
@@ -113,40 +185,25 @@ pub unsafe extern "system" fn ProcessFile(
     dest_name: *const u8,
 ) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        with_archive(h, |ar| {
-            process_file(
-                &RealFs,
-                ar,
-                operation,
-                opt_cstr(dest_path),
-                opt_cstr(dest_name),
-            )
-        })
-        .unwrap_or(E_BAD_ARCHIVE)
+        process_file_impl(h, operation, opt_cstr(dest_path), opt_cstr(dest_name))
     })
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn SetChangeVolProc(h: Handle, proc_: Option<ChangeVolProc>) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        with_archive(h, |ar| {
-            ar.set_change_vol(proc_);
-        });
-        0
+        set_callback_impl(h, |ar| ar.set_change_vol(proc_))
     })
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn SetProcessDataProc(h: Handle, proc_: Option<ProcessDataProc>) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        if h == -1 {
-            pack::set_process_data(proc_);
-        } else {
-            with_archive(h, |ar| {
-                ar.set_process_data(proc_);
-            });
-        }
-        0
+        set_process_data_impl(
+            h,
+            |ar| ar.set_process_data(proc_),
+            || pack::set_process_data(proc_),
+        )
     })
 }
 
@@ -163,13 +220,17 @@ pub unsafe extern "system" fn PackFiles(
     // not delete original files. For directories this is safe (originals stay), but a
     // user invoking Move may expect files to be moved. The flag is intentionally ignored.
     ffi_guard(E_NOT_SUPPORTED, || {
-        init();
-        if packed_file.is_null() {
-            log_debug!("PackFiles: null packed_file pointer");
-            return E_BAD_DATA;
-        }
-        let src = opt_cstr(src_path).unwrap_or_default();
-        pack::pack_files(&RealFs, &cstr(packed_file), &src, &ansi_list(add_list))
+        let packed_file = if packed_file.is_null() {
+            None
+        } else {
+            Some(cstr(packed_file))
+        };
+        pack_files_impl(
+            packed_file,
+            opt_cstr(src_path),
+            ansi_list(add_list),
+            "PackFiles",
+        )
     })
 }
 
@@ -183,7 +244,6 @@ pub unsafe extern "system" fn DeleteFiles(_packed_file: *const u8, _delete_list:
 #[no_mangle]
 pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handle {
     ffi_guard(0, || {
-        init();
         if data.is_null() {
             log_debug!("OpenArchiveW: null data pointer");
             return 0;
@@ -191,17 +251,8 @@ pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handl
         let d = &mut *data;
         // Total Commander always supplies a name, but a null pointer must not
         // reach the C-string reader.
-        let name = opt_wstr(d.arc_name).unwrap_or_default();
-        log_debug!("OpenArchiveW: arc_name={:?}", name);
-        let mut open_result = 0;
-        let h = open_real(name, &mut open_result);
-        let open_result_val = if h == 0 { open_result } else { 0 };
-        d.open_result = open_result_val;
-        log_debug!(
-            "OpenArchiveW: handle={}, open_result={}",
-            h,
-            open_result_val
-        );
+        let (h, open_result) = open_archive_impl(opt_wstr(d.arc_name), "OpenArchiveW");
+        d.open_result = open_result;
         h
     })
 }
@@ -209,19 +260,9 @@ pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handl
 #[no_mangle]
 pub unsafe extern "system" fn ReadHeaderExW(h: Handle, data: *mut HeaderDataExW) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        if data.is_null() {
-            log_debug!("ReadHeaderExW: null data pointer");
-            return E_BAD_DATA;
-        }
-        with_archive(h, |ar| {
-            let e = match ar.next_entry() {
-                Ok(e) => e,
-                Err(c) => return c,
-            };
-            fill_header_ex_w(data, ar.name(), &e);
-            0
+        read_header_impl(h, data, "ReadHeaderExW", |ar, data, e| {
+            fill_header_ex_w(data, ar.name(), e)
         })
-        .unwrap_or(E_BAD_ARCHIVE)
     })
 }
 
@@ -233,26 +274,14 @@ pub unsafe extern "system" fn ProcessFileW(
     dest_name: *const u16,
 ) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        with_archive(h, |ar| {
-            process_file(
-                &RealFs,
-                ar,
-                operation,
-                opt_wstr(dest_path),
-                opt_wstr(dest_name),
-            )
-        })
-        .unwrap_or(E_BAD_ARCHIVE)
+        process_file_impl(h, operation, opt_wstr(dest_path), opt_wstr(dest_name))
     })
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn SetChangeVolProcW(h: Handle, proc_: Option<ChangeVolProcW>) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        with_archive(h, |ar| {
-            ar.set_change_vol_w(proc_);
-        });
-        0
+        set_callback_impl(h, |ar| ar.set_change_vol_w(proc_))
     })
 }
 
@@ -262,14 +291,11 @@ pub unsafe extern "system" fn SetProcessDataProcW(
     proc_: Option<ProcessDataProcW>,
 ) -> i32 {
     ffi_guard(E_BAD_ARCHIVE, || {
-        if h == -1 {
-            pack::set_process_data_w(proc_);
-        } else {
-            with_archive(h, |ar| {
-                ar.set_process_data_w(proc_);
-            });
-        }
-        0
+        set_process_data_impl(
+            h,
+            |ar| ar.set_process_data_w(proc_),
+            || pack::set_process_data_w(proc_),
+        )
     })
 }
 
@@ -286,13 +312,17 @@ pub unsafe extern "system" fn PackFilesW(
     // not delete original files. For directories this is safe (originals stay), but a
     // user invoking Move may expect files to be moved. The flag is intentionally ignored.
     ffi_guard(E_NOT_SUPPORTED, || {
-        init();
-        if packed_file.is_null() {
-            log_debug!("PackFilesW: null packed_file pointer");
-            return E_BAD_DATA;
-        }
-        let src = opt_wstr(src_path).unwrap_or_default();
-        pack::pack_files(&RealFs, &wstr(packed_file), &src, &wide_list(add_list))
+        let packed_file = if packed_file.is_null() {
+            None
+        } else {
+            Some(wstr(packed_file))
+        };
+        pack_files_impl(
+            packed_file,
+            opt_wstr(src_path),
+            wide_list(add_list),
+            "PackFilesW",
+        )
     })
 }
 
