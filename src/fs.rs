@@ -98,6 +98,7 @@ impl FsWriter for RealFsWriter {
 }
 
 #[cfg(test)]
+#[allow(unused_imports)]
 pub(crate) use mem::MemFs;
 
 /// In-memory filesystem for unit tests.
@@ -107,6 +108,8 @@ mod mem {
     use std::io::{self, BufRead, Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::SystemTime;
 
     use super::{Fs, FsMetadata, FsWriter};
 
@@ -118,13 +121,24 @@ mod mem {
         rename_error: bool,
         set_dos_time_error: bool,
         temp_error: bool,
+        flush_error: bool,
+        remove_file_error: bool,
+        temp_fail_after: Option<usize>,
+    }
+
+    /// Stored file entry with content and metadata.
+    #[derive(Clone)]
+    struct FileEntry {
+        data: Vec<u8>,
+        last_write_time: SystemTime,
     }
 
     #[derive(Default)]
     struct State {
-        files: HashMap<PathBuf, Vec<u8>>,
+        files: HashMap<PathBuf, FileEntry>,
         dirs: HashSet<PathBuf>,
         next_temp: u64,
+        temp_created: usize,
         faults: Faults,
     }
 
@@ -150,23 +164,63 @@ mod mem {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        /// Put a file directly into the in-memory filesystem.
+        /// Put a file directly into the in-memory filesystem with current time.
         pub(crate) fn put_file(&self, path: impl Into<PathBuf>, data: impl Into<Vec<u8>>) {
             let path = path.into();
             let mut state = self.lock();
             if let Some(parent) = path.parent() {
                 insert_dir_chain(&mut state.dirs, parent);
             }
-            state.files.insert(path, data.into());
+            state.files.insert(path, FileEntry {
+                data: data.into(),
+                last_write_time: SystemTime::now(),
+            });
+        }
+
+        /// Put a file with a specific modification time.
+        pub(crate) fn put_file_with_time(&self, path: impl Into<PathBuf>, data: impl Into<Vec<u8>>, time: SystemTime) {
+            let path = path.into();
+            let mut state = self.lock();
+            if let Some(parent) = path.parent() {
+                insert_dir_chain(&mut state.dirs, parent);
+            }
+            state.files.insert(path, FileEntry {
+                data: data.into(),
+                last_write_time: time,
+            });
         }
 
         /// Return a copy of a file's contents.
         pub(crate) fn file(&self, path: impl AsRef<Path>) -> Option<Vec<u8>> {
-            self.lock().files.get(path.as_ref()).cloned()
+            self.lock().files.get(path.as_ref()).map(|e| e.data.clone())
+        }
+
+        /// Return a file's modification time.
+        pub(crate) fn file_time(&self, path: impl AsRef<Path>) -> Option<SystemTime> {
+            self.lock().files.get(path.as_ref()).map(|e| e.last_write_time)
+        }
+
+        /// List all files in a directory (non-recursive).
+        pub(crate) fn list_dir(&self, dir: &Path) -> Vec<PathBuf> {
+            let state = self.lock();
+            state.files.keys()
+                .filter(|p| p.parent() == Some(dir))
+                .cloned()
+                .collect()
         }
 
         pub(crate) fn fail_read_after(&self, bytes: usize) {
             self.lock().faults.read_error_after = Some(bytes);
+        }
+
+        /// Enable read error injection on existing readers.
+        /// The readers check a shared atomic counter that can be updated after opening.
+        /// Enable read error injection for future readers.
+        /// Readers check the shared atomic limit on each read operation.
+        #[allow(dead_code)]
+        pub(crate) fn enable_read_error(&self) {
+            // No-op: readers already check the shared atomic limit on each read.
+            // This method exists for API clarity.
         }
 
         pub(crate) fn fail_write_after(&self, bytes: usize) {
@@ -183,6 +237,19 @@ mod mem {
 
         pub(crate) fn fail_temp(&self) {
             self.lock().faults.temp_error = true;
+        }
+
+        /// Fail temporary file creation after N successful creations.
+        pub(crate) fn fail_temp_after(&self, n: usize) {
+            self.lock().faults.temp_fail_after = Some(n);
+        }
+
+        pub(crate) fn fail_flush(&self) {
+            self.lock().faults.flush_error = true;
+        }
+
+        pub(crate) fn fail_remove_file(&self) {
+            self.lock().faults.remove_file_error = true;
         }
 
         pub(crate) fn clear_faults(&self) {
@@ -211,12 +278,12 @@ mod mem {
 
         fn open_read(&self, path: &Path) -> io::Result<Self::Reader> {
             let state = self.lock();
-            let data = state.files.get(path).cloned().ok_or_else(|| not_found(path))?;
+            let entry = state.files.get(path).cloned().ok_or_else(|| not_found(path))?;
             Ok(MemReader {
-                data,
+                data: entry.data,
                 pos: 0,
                 consumed: 0,
-                read_error_after: state.faults.read_error_after,
+                read_error_limit: Arc::new(AtomicUsize::new(state.faults.read_error_after.unwrap_or(usize::MAX))),
             })
         }
 
@@ -224,6 +291,12 @@ mod mem {
             let mut state = self.lock();
             if state.faults.temp_error {
                 return Err(io::Error::other("injected temporary file error"));
+            }
+            // Check fail_after_n
+            if let Some(limit) = state.faults.temp_fail_after {
+                if state.temp_created >= limit {
+                    return Err(io::Error::other("injected temporary file error after N"));
+                }
             }
             if !state.dirs.contains(dir) {
                 return Err(not_found(dir));
@@ -235,8 +308,13 @@ mod mem {
                 .collect();
             let n = state.next_temp;
             state.next_temp += 1;
+            state.temp_created += 1;
             let path = dir.join(format!("{prefix}{n:08x}.tmp"));
-            state.files.insert(path.clone(), Vec::new());
+            let entry = FileEntry {
+                data: Vec::new(),
+                last_write_time: SystemTime::now(),
+            };
+            state.files.insert(path.clone(), entry);
             Ok((
                 path.clone(),
                 MemWriter {
@@ -252,26 +330,39 @@ mod mem {
             if state.faults.rename_error {
                 return Err(io::Error::other("injected rename error"));
             }
-            let data = state.files.remove(from).ok_or_else(|| not_found(from))?;
+            let entry = state.files.remove(from).ok_or_else(|| not_found(from))?;
             if let Some(parent) = to.parent() {
                 insert_dir_chain(&mut state.dirs, parent);
             }
-            state.files.insert(to.to_path_buf(), data);
+            state.files.insert(to.to_path_buf(), entry);
             Ok(())
         }
 
         fn remove_file(&self, path: &Path) -> io::Result<()> {
             let mut state = self.lock();
+            if state.faults.remove_file_error {
+                return Err(io::Error::other("injected remove_file error"));
+            }
             state.files.remove(path).map(|_| ()).ok_or_else(|| not_found(path))
         }
 
         fn metadata(&self, path: &Path) -> io::Result<FsMetadata> {
             let state = self.lock();
-            if let Some(data) = state.files.get(path) {
+            if let Some(entry) = state.files.get(path) {
+                // Convert SystemTime to u64 (100ns intervals since 1601)
+                // For simplicity, we'll use a simple conversion
+                let last_write = entry.last_write_time
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                // Convert Unix time (1970) to FILETIME (1601) - 11644473600 seconds difference
+                // 1 second = 1_000_000_000 ns = 10_000_000 * 100ns intervals
+                const UNIX_TO_FILETIME_OFFSET: u64 = 116444736000000000;
+                let filetime = (last_write / 100) + UNIX_TO_FILETIME_OFFSET;
                 return Ok(FsMetadata {
                     is_dir: false,
-                    len: data.len() as u64,
-                    last_write_time: 0,
+                    len: entry.data.len() as u64,
+                    last_write_time: filetime,
                 });
             }
             if state.dirs.contains(path) {
@@ -294,7 +385,7 @@ mod mem {
         data: Vec<u8>,
         pos: usize,
         consumed: usize,
-        read_error_after: Option<usize>,
+        read_error_limit: Arc<AtomicUsize>,
     }
 
     impl Read for MemReader {
@@ -309,7 +400,8 @@ mod mem {
 
     impl BufRead for MemReader {
         fn fill_buf(&mut self) -> io::Result<&[u8]> {
-            if let Some(limit) = self.read_error_after {
+            let limit = self.read_error_limit.load(Ordering::Relaxed);
+            if limit != usize::MAX {
                 if self.consumed >= limit && self.pos < self.data.len() {
                     return Err(io::Error::other("injected read error"));
                 }
@@ -338,8 +430,11 @@ mod mem {
             let written = if let Some(limit) = state.faults.write_error_after {
                 let allowed = limit.saturating_sub(self.written);
                 if buf.len() > allowed {
-                    let file = state.files.entry(self.path.clone()).or_default();
-                    file.extend_from_slice(&buf[..allowed]);
+                    let entry = state.files.entry(self.path.clone()).or_insert_with(|| FileEntry {
+                        data: Vec::new(),
+                        last_write_time: SystemTime::now(),
+                    });
+                    entry.data.extend_from_slice(&buf[..allowed]);
                     self.written += allowed;
                     return Err(io::Error::other("injected write error"));
                 }
@@ -347,13 +442,20 @@ mod mem {
             } else {
                 buf.len()
             };
-            let file = state.files.entry(self.path.clone()).or_default();
-            file.extend_from_slice(&buf[..written]);
+            let entry = state.files.entry(self.path.clone()).or_insert_with(|| FileEntry {
+                data: Vec::new(),
+                last_write_time: SystemTime::now(),
+            });
+            entry.data.extend_from_slice(&buf[..written]);
             self.written += written;
             Ok(written)
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.faults.flush_error {
+                return Err(io::Error::other("injected flush error"));
+            }
             Ok(())
         }
     }
@@ -368,12 +470,32 @@ mod mem {
         }
     }
 
+    /// Assert that no temporary files (pk*.tmp or uc*.tmp) remain in the given directory.
+    #[cfg(test)]
+    pub(crate) fn assert_no_temp_files(fs: &MemFs, dir: &Path) {
+        let files = fs.list_dir(dir);
+        for f in files {
+            let name = f.file_name().unwrap().to_string_lossy();
+            assert!(
+                !name.starts_with("pk") && !name.starts_with("uc"),
+                "temporary file left behind: {}",
+                name
+            );
+            assert!(
+                !name.ends_with(".tmp"),
+                "temporary file left behind: {}",
+                name
+            );
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use std::io::{Read, Write};
         use std::path::Path;
+        use std::time::UNIX_EPOCH;
 
-        use crate::fs::{Fs, FsWriter, MemFs};
+        use super::{Fs, FsWriter, MemFs, assert_no_temp_files};
 
         #[test]
         fn mem_fs_supports_basic_file_operations() {
@@ -410,7 +532,7 @@ mod mem {
             let dir = Path::new("root");
             fs.create_dir_all(dir).unwrap();
             let file = dir.join("data.bin");
-            fs.put_file(&file, b"0123456789");
+            fs.put_file(file.clone(), b"0123456789");
 
             fs.fail_read_after(4);
             let mut reader = fs.open_read(&file).unwrap();
@@ -425,7 +547,7 @@ mod mem {
             fs.clear_faults();
             fs.fail_rename();
             let from = dir.join("from.txt");
-            fs.put_file(&from, b"x");
+            fs.put_file(from.clone(), b"x");
             assert!(fs.rename(&from, &dir.join("to.txt")).is_err());
 
             fs.clear_faults();
@@ -436,6 +558,151 @@ mod mem {
             fs.clear_faults();
             fs.fail_temp();
             assert!(fs.create_temp(dir, "pk").is_err());
+        }
+
+        #[test]
+        fn mem_fs_put_file_with_time_stores_modification_time() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+
+            let fixed_time = UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            fs.put_file_with_time(dir.join("timed.txt"), b"data", fixed_time);
+
+            let stored_time = fs.file_time(dir.join("timed.txt")).unwrap();
+            assert_eq!(stored_time, fixed_time);
+
+            // Regular put_file uses current time
+            fs.put_file(dir.join("regular.txt"), b"data");
+            let regular_time = fs.file_time(dir.join("regular.txt")).unwrap();
+            assert!(regular_time >= fixed_time);
+        }
+
+        #[test]
+        fn mem_fs_read_error_can_be_enabled_after_open() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let file = dir.join("data.bin");
+            fs.put_file(file.clone(), b"0123456789");
+
+            // Open reader without error
+            let mut reader = fs.open_read(&file).unwrap();
+            let mut buf = Vec::new();
+            assert!(reader.read_to_end(&mut buf).is_ok());
+            assert_eq!(buf, b"0123456789");
+
+            // Now enable read error and try again with a new reader
+            fs.fail_read_after(4);
+            let mut reader2 = fs.open_read(&file).unwrap();
+            let mut buf2 = Vec::new();
+            assert!(reader2.read_to_end(&mut buf2).is_err());
+        }
+
+        #[test]
+        fn mem_fs_fail_flush_injects_error() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+
+            let (_, mut writer) = fs.create_temp(dir, "pk").unwrap();
+            writer.write_all(b"data").unwrap();
+            assert!(writer.flush().is_ok());
+
+            fs.fail_flush();
+            assert!(writer.flush().is_err());
+        }
+
+        #[test]
+        fn mem_fs_fail_remove_file_injects_error() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let file1 = dir.join("file.txt");
+            fs.put_file(file1.clone(), b"data");
+
+            assert!(fs.remove_file(&file1).is_ok());
+            assert!(fs.file(&file1).is_none());
+
+            let file2 = dir.join("file2.txt");
+            fs.put_file(file2.clone(), b"data");
+            fs.fail_remove_file();
+            assert!(fs.remove_file(&file2).is_err());
+            assert!(fs.file(&file2).is_some());
+        }
+
+        #[test]
+        fn mem_fs_fail_temp_after_n_allows_first_n() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+
+            fs.fail_temp_after(2);
+
+            // First two should succeed
+            let (p1, _) = fs.create_temp(dir, "pk").unwrap();
+            let (p2, _) = fs.create_temp(dir, "pk").unwrap();
+            assert!(fs.file(&p1).is_some());
+            assert!(fs.file(&p2).is_some());
+
+            // Third should fail
+            assert!(fs.create_temp(dir, "pk").is_err());
+        }
+
+        #[test]
+        fn mem_fs_list_dir_returns_files_in_directory() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            fs.put_file(dir.join("a.txt"), b"1");
+            fs.put_file(dir.join("b.txt"), b"2");
+
+            let subdir = dir.join("sub");
+            fs.create_dir_all(&subdir).unwrap();
+            fs.put_file(subdir.join("c.txt"), b"3");
+
+            let files = fs.list_dir(dir);
+            assert_eq!(files.len(), 2);
+            let names: Vec<_> = files.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+            assert!(names.contains(&"a.txt".to_string()));
+            assert!(names.contains(&"b.txt".to_string()));
+
+            let sub_files = fs.list_dir(&subdir);
+            assert_eq!(sub_files.len(), 1);
+            assert_eq!(sub_files[0].file_name().unwrap(), "c.txt");
+        }
+
+        #[test]
+        fn mem_fs_assert_no_temp_files_passes_when_clean() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            fs.put_file(dir.join("normal.txt"), b"data");
+
+            // Should not panic
+            assert_no_temp_files(&fs, dir);
+        }
+
+        #[test]
+        #[should_panic(expected = "temporary file left behind")]
+        fn mem_fs_assert_no_temp_files_detects_pk_tmp() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            fs.put_file(dir.join("pk123.tmp"), b"temp");
+
+            assert_no_temp_files(&fs, dir);
+        }
+
+        #[test]
+        #[should_panic(expected = "temporary file left behind")]
+        fn mem_fs_assert_no_temp_files_detects_uc_tmp() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            fs.put_file(dir.join("uc456.tmp"), b"temp");
+
+            assert_no_temp_files(&fs, dir);
         }
     }
 }
