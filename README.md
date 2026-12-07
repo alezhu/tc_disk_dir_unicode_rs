@@ -123,6 +123,8 @@ Rebuild the catalog to bring its sizes and dates up to date.
 
 - Nothing is compressed: the list is a catalog, not a copy of your data.
 - Both 32-bit and 64-bit Total Commander are supported by the same package.
+- Full paths longer than the Windows limit of 260 characters are supported both
+  when creating a catalog and when copying files back, including network folders.
 - **Move vs Copy**: Pressing F6 (Move) in Total Commander still just creates a catalog. This plugin never deletes original files — it only records their names, sizes and dates. This is safe for directories, but if you expected files to be moved, they won't be.
 
 ## Building from source

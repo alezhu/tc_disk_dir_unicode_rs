@@ -20,8 +20,10 @@ static NAME_COUNTER: AtomicU32 = AtomicU32::new(0);
 ///
 /// The name is generated here and claimed with `create_new`, so unlike
 /// `GetTempFileNameW` the call is not limited to `MAX_PATH` directories, and a
-/// name collision can never truncate an existing file. Drop the returned
-/// handle before renaming the file.
+/// name collision can never truncate an existing file. `dir` must already be in
+/// the extended-length form (`\\?\...`) when its path is longer than
+/// `MAX_PATH`; [`crate::fs::RealFs`] converts it before calling this function.
+/// Drop the returned handle before renaming the file.
 pub(crate) fn create_unique_temp(dir: &Path, prefix: &str) -> io::Result<(String, File)> {
     let prefix: String = prefix
         .chars()
@@ -59,6 +61,7 @@ pub(crate) fn create_unique_temp(dir: &Path, prefix: &str) -> io::Result<(String
 #[cfg(test)]
 mod tests {
     use super::create_unique_temp;
+    use crate::fs::{Fs, RealFs};
     use std::fs;
 
     #[test]
@@ -78,20 +81,24 @@ mod tests {
     fn creates_file_next_to_a_long_destination_path() {
         let dir = tempfile::tempdir().unwrap();
         // `GetTempFileNameW` rejects a directory path longer than
-        // MAX_PATH - 14 characters; this nested directory goes past that.
+        // MAX_PATH - 14 characters; this nested directory goes past that, and
+        // the full path with the generated name goes past MAX_PATH as well.
+        // RealFs opens the directory in the extended-length form, so the test
+        // does not depend on the host lifting MAX_PATH for the process.
         let mut deep = dir.path().to_path_buf();
         for _ in 0..10 {
             deep.push("segment-longer-than-14");
         }
-        fs::create_dir_all(&deep).unwrap();
+        RealFs.create_dir_all(&deep).unwrap();
 
-        let (path, file) = create_unique_temp(&deep, "uc").unwrap();
+        let (path, file) = RealFs.create_temp(&deep, "uc").unwrap();
         drop(file);
 
         assert!(
-            path.len() > 248,
-            "test path must exceed the old limit: {path}"
+            path.as_os_str().len() > 260,
+            "test path must exceed MAX_PATH: {}",
+            path.display()
         );
-        assert!(fs::metadata(&path).unwrap().is_file());
+        assert!(!RealFs.metadata(&path).unwrap().is_dir);
     }
 }

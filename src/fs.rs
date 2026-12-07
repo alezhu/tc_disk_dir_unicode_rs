@@ -3,7 +3,20 @@
 //! Production code uses [`RealFs`], a thin wrapper over `std::fs` and the
 //! existing temporary-file helper. Unit tests can substitute an in-memory
 //! filesystem and inject I/O failures without touching the real disk.
+//!
+//! # Long paths
+//!
+//! The plugin runs inside the Total Commander process, which cannot be assumed
+//! to be marked as long-path aware, so Win32 rejects every path longer than
+//! `MAX_PATH` (260 characters) unless the path carries the extended-length
+//! prefix. Packing and extraction build paths by joining the catalog's base
+//! folder with entry names, so a deep tree or a deep destination folder can
+//! exceed that limit. [`RealFs`] therefore hands absolute paths to `std::fs` in
+//! the extended form (`\\?\C:\dir`, `\\?\UNC\server\share\dir`). Relative paths
+//! are left alone: they are resolved against the current directory and this
+//! plugin never builds long ones.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::fs::MetadataExt;
@@ -46,29 +59,69 @@ pub(crate) struct RealFsWriter {
     file: File,
 }
 
+/// Convert an absolute path to the extended-length form accepted beyond
+/// `MAX_PATH`.
+///
+/// * `C:\dir\file` becomes `\\?\C:\dir\file`.
+/// * `\\server\share\dir` becomes `\\?\UNC\server\share\dir`.
+///
+/// The extended form bypasses Win32 path normalization, so separators are
+/// converted to `\` here; a Windows file name cannot contain `/`, which makes
+/// the conversion lossless. Paths that are already extended (`\\?\`), device
+/// paths (`\\.\`), relative paths and paths containing `.` or `..` components
+/// are returned unchanged: the last group needs the Win32 normalization that
+/// the extended form disables. A non-Unicode path cannot be rebuilt without
+/// loss and is also returned unchanged; all paths in this plugin come from Rust
+/// strings, so that case does not occur in practice.
+fn extended_path(path: &Path) -> Cow<'_, Path> {
+    if !path.is_absolute() {
+        return Cow::Borrowed(path);
+    }
+    let Some(text) = path.to_str() else {
+        return Cow::Borrowed(path);
+    };
+    if text.starts_with(r"\\?\") || text.starts_with(r"\\.\") {
+        return Cow::Borrowed(path);
+    }
+    let normalized = text.replace('/', "\\");
+    if normalized
+        .split('\\')
+        .any(|component| component == "." || component == "..")
+    {
+        return Cow::Borrowed(path);
+    }
+    if let Some(unc) = normalized.strip_prefix(r"\\") {
+        // \\server\share\dir -> \\?\UNC\server\share\dir
+        return Cow::Owned(PathBuf::from(format!(r"\\?\UNC\{unc}")));
+    }
+    // C:\dir -> \\?\C:\dir (a drive-relative "C:dir" is not absolute and was
+    // returned above).
+    Cow::Owned(PathBuf::from(format!(r"\\?\{normalized}")))
+}
+
 impl Fs for RealFs {
     type Reader = BufReader<File>;
     type Writer = RealFsWriter;
 
     fn open_read(&self, path: &Path) -> io::Result<Self::Reader> {
-        Ok(BufReader::new(File::open(path)?))
+        Ok(BufReader::new(File::open(extended_path(path).as_ref())?))
     }
 
     fn create_temp(&self, dir: &Path, prefix: &str) -> io::Result<(PathBuf, Self::Writer)> {
-        let (path, file) = create_unique_temp(dir, prefix)?;
+        let (path, file) = create_unique_temp(extended_path(dir).as_ref(), prefix)?;
         Ok((PathBuf::from(path), RealFsWriter { file }))
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        std::fs::rename(from, to)
+        std::fs::rename(extended_path(from).as_ref(), extended_path(to).as_ref())
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
-        std::fs::remove_file(path)
+        std::fs::remove_file(extended_path(path).as_ref())
     }
 
     fn metadata(&self, path: &Path) -> io::Result<FsMetadata> {
-        let md = std::fs::metadata(path)?;
+        let md = std::fs::metadata(extended_path(path).as_ref())?;
         Ok(FsMetadata {
             is_dir: md.is_dir(),
             len: md.len(),
@@ -77,7 +130,7 @@ impl Fs for RealFs {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(path)
+        std::fs::create_dir_all(extended_path(path).as_ref())
     }
 }
 
@@ -741,5 +794,131 @@ mod mem {
 
             assert_no_temp_files(&fs, dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::path::{Path, PathBuf};
+
+    use super::{extended_path, Fs, RealFs};
+
+    /// Build a path longer than `MAX_PATH` under `root`, keeping every
+    /// component well below the per-component limit.
+    fn path_beyond_max_path(root: &Path) -> PathBuf {
+        let mut dir = root.to_path_buf();
+        while dir.as_os_str().len() <= 260 {
+            dir.push("segment-longer-than-14");
+        }
+        dir
+    }
+
+    #[test]
+    fn extended_path_prefixes_drive_absolute_paths() {
+        assert_eq!(
+            extended_path(Path::new(r"C:\dir\file.txt")).as_ref(),
+            Path::new(r"\\?\C:\dir\file.txt")
+        );
+        assert_eq!(
+            extended_path(Path::new(r"d:\dir")).as_ref(),
+            Path::new(r"\\?\d:\dir")
+        );
+    }
+
+    #[test]
+    fn extended_path_prefixes_unc_paths() {
+        assert_eq!(
+            extended_path(Path::new(r"\\server\share\dir\file.txt")).as_ref(),
+            Path::new(r"\\?\UNC\server\share\dir\file.txt")
+        );
+    }
+
+    #[test]
+    fn extended_path_normalizes_separators() {
+        // The extended form is passed to Win32 as is, so forward slashes must
+        // become backslashes first.
+        assert_eq!(
+            extended_path(Path::new("C:/dir/file.txt")).as_ref(),
+            Path::new(r"\\?\C:\dir\file.txt")
+        );
+        assert_eq!(
+            extended_path(Path::new("//server/share/dir")).as_ref(),
+            Path::new(r"\\?\UNC\server\share\dir")
+        );
+    }
+
+    #[test]
+    fn extended_path_keeps_relative_and_extended_paths() {
+        for path in [
+            // Relative paths are resolved against the current directory.
+            r"dir\file.txt",
+            ".",
+            r"..\dir",
+            // Drive-relative path: "C:dir" is not "C:\dir".
+            r"C:dir\file",
+            // Rooted path without a drive: cannot be extended safely.
+            r"\dir\file",
+            // Already extended or a device path.
+            r"\\?\C:\dir",
+            r"\\?\UNC\server\share\dir",
+            r"\\.\C:\dir",
+            // "." and ".." need the Win32 normalization the extended form
+            // disables.
+            r"C:\dir\.\file.txt",
+            r"C:\dir\..\file.txt",
+        ] {
+            assert_eq!(
+                extended_path(Path::new(path)).as_ref(),
+                Path::new(path),
+                "path must be left unchanged: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_fs_round_trips_a_path_beyond_max_path() {
+        let root = tempfile::tempdir().unwrap();
+        let deep = path_beyond_max_path(root.path());
+        assert!(
+            deep.as_os_str().len() > 260,
+            "test path must exceed MAX_PATH: {}",
+            deep.display()
+        );
+
+        RealFs.create_dir_all(&deep).unwrap();
+
+        // Directory entries from a catalog end with a separator, so the same
+        // call must also accept a trailing backslash.
+        let nested_with_separator = format!("{}\\", deep.join("nested").display());
+        RealFs
+            .create_dir_all(Path::new(&nested_with_separator))
+            .unwrap();
+        assert!(
+            RealFs
+                .metadata(Path::new(&nested_with_separator))
+                .unwrap()
+                .is_dir
+        );
+
+        let (tmp_path, mut writer) = RealFs.create_temp(&deep, "uc").unwrap();
+        writer.write_all(b"payload").unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+
+        let target = deep.join("result.txt");
+        RealFs.rename(&tmp_path, &target).unwrap();
+
+        let md = RealFs.metadata(&target).unwrap();
+        assert!(!md.is_dir);
+        assert_eq!(md.len, 7);
+
+        let mut reader = RealFs.open_read(&target).unwrap();
+        let mut content = Vec::new();
+        reader.read_to_end(&mut content).unwrap();
+        assert_eq!(content, b"payload");
+
+        RealFs.remove_file(&target).unwrap();
+        assert!(RealFs.metadata(&target).is_err());
     }
 }

@@ -15,7 +15,7 @@ use crate::dos_time::parse_dos_time;
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 #[cfg(test)]
 use crate::fs::MemFs;
-use crate::fs::{Fs, FsWriter};
+use crate::fs::{Fs, FsWriter, RealFs};
 use crate::wcxhead::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
 use crate::{log_debug, log_err, log_warn};
 use std::fs::File;
@@ -592,10 +592,10 @@ fn open_with_reader(reader: CatalogReader, name: String, open_result: &mut i32) 
 
 /// Open archive using the real filesystem (production entry point).
 pub(crate) fn open_real(name: String, open_result: &mut i32) -> Handle {
-    use std::fs::File;
-    use std::io::BufReader;
-    let reader = match File::open(&name) {
-        Ok(f) => CatalogReader::Real(BufReader::new(f)),
+    // RealFs opens absolute paths in the extended-length form, so a catalog
+    // stored deeper than MAX_PATH can still be opened.
+    let reader = match RealFs.open_read(Path::new(&name)) {
+        Ok(f) => CatalogReader::Real(f),
         Err(e) => {
             log_err!("open: failed to open file: {}", e);
             *open_result = E_EOPEN;
@@ -1039,10 +1039,11 @@ mod tests {
         strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
-    use crate::fs::RealFs;
+    use crate::fs::{Fs, RealFs};
     use crate::wcxhead::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
     use serial_test::serial;
     use std::fs;
+    use std::io::Read;
     use std::sync::Mutex;
 
     #[test]
@@ -1201,6 +1202,70 @@ mod tests {
             fs::read(dest.join("sub").join("file.txt")).unwrap(),
             b"payload"
         );
+    }
+
+    /// A destination folder deeper than `MAX_PATH` must still be created and
+    /// the file copied into it. Total Commander cannot be assumed to be
+    /// long-path aware, so the paths handed to Win32 have to carry the
+    /// extended-length prefix.
+    #[test]
+    fn test_extract_into_destination_beyond_max_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(src_dir.join("sub")).unwrap();
+        fs::write(src_dir.join("sub").join("file.txt"), b"payload").unwrap();
+
+        let archive_path = dir.path().join("catalog.txt");
+        // A directory record and a file below it: the directory record makes
+        // the plugin create a directory whose path ends with a separator.
+        let content = format!(
+            "{}\\{nl}sub\\\t0\t2024.01.15\t12:30:45{nl}sub\\file.txt\t7\t2024.01.15\t12:30:45{nl}",
+            src_dir.to_string_lossy(),
+            nl = "\r\n"
+        );
+        fs::write(&archive_path, content).unwrap();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let mut dest = dir.path().to_path_buf();
+        while dest.as_os_str().len() <= 260 {
+            dest.push("segment-longer-than-14");
+        }
+        let dest_str = dest.to_string_lossy().into_owned();
+
+        let results = unsafe {
+            with_archive(handle, |ar| {
+                let mut results = Vec::new();
+                for _ in 0..2 {
+                    ar.next_entry().unwrap();
+                    results.push(process_file(
+                        &RealFs,
+                        ar,
+                        PK_EXTRACT,
+                        Some(dest_str.clone()),
+                        None,
+                    ));
+                }
+                results
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(results, vec![0, 0], "extraction failed: {results:?}");
+
+        // Read back through RealFs as well: plain std::fs would fail here in a
+        // process that is not long-path aware.
+        let target = dest.join("sub").join("file.txt");
+        let mut reader = RealFs.open_read(&target).unwrap();
+        let mut content = Vec::new();
+        reader.read_to_end(&mut content).unwrap();
+        assert_eq!(content, b"payload");
     }
 
     #[test]

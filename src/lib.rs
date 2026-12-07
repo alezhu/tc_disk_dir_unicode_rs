@@ -43,11 +43,12 @@ mod wcxhead;
 #[cfg(test)]
 mod integration_tests {
     use crate::archive::{close, open_real};
-    use crate::fs::RealFs;
+    use crate::fs::{Fs, RealFs};
     use crate::logging::{init, reset_for_test};
     use crate::pack::pack_files;
     use serial_test::serial;
     use std::fs;
+    use std::io::Read;
     use tempfile::TempDir;
 
     /// Create a temporary test archive with valid diskdir format.
@@ -413,6 +414,51 @@ mod integration_tests {
         assert!(
             !content.contains("stale catalog"),
             "old catalog content must not survive, got {content:?}"
+        );
+    }
+
+    /// The catalog is written to a temporary file next to the destination and
+    /// then renamed, so a destination folder deeper than `MAX_PATH` exercises
+    /// temporary file creation and the final rename on a long path.
+    #[test]
+    #[serial]
+    fn test_pack_into_folder_beyond_max_path() {
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("file.txt"), b"data").unwrap();
+
+        let mut target_dir = temp_dir.path().to_path_buf();
+        while target_dir.as_os_str().len() <= 260 {
+            target_dir.push("segment-longer-than-14");
+        }
+        RealFs.create_dir_all(&target_dir).unwrap();
+        let packed_file = target_dir.join("catalog.txt");
+
+        let src = format!("{}\\", src_dir.to_string_lossy());
+        let items = vec!["file.txt".to_string()];
+        let result = pack_files(
+            &RealFs,
+            packed_file.to_string_lossy().as_ref(),
+            &src,
+            &items,
+        );
+        assert_eq!(result, 0, "pack_files failed with code {result}");
+
+        // Read the catalog through RealFs: plain std::fs would fail here in a
+        // process that is not long-path aware.
+        let mut content = String::new();
+        RealFs
+            .open_read(&packed_file)
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert!(
+            content.contains("file.txt\t4\t"),
+            "unexpected catalog content: {content:?}"
         );
     }
 
