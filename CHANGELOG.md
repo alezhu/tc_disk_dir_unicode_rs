@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - When none of the selected items can be read while creating a catalog, an error is reported and the previous catalog is kept instead of being replaced by a list that cannot be opened.
 - The progress dialog shown while creating a catalog displays the full relative path of the processed item.
 - Creating a catalog that mixes names in different languages no longer fails or corrupts names already written: Cyrillic names stay readable next to emoji and other names outside the system code page.
+- If a catalog cannot be written completely while names in other languages are being converted, the run now reports an error and the previous catalog is kept instead of being replaced by an incomplete list.
 - Impossible dates (such as February 30) are no longer stored in catalogs; such entries keep an unknown date instead.
 - Creating a catalog and copying files back no longer fail on paths longer than the Windows limit of 260 characters, including network paths.
 - A plain text file is no longer mistaken for a catalog: it is reported as not openable instead of being shown as a list of files.

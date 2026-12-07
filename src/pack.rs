@@ -23,8 +23,6 @@ struct PackWriter<F: Fs> {
     writer: Option<BufWriter<F::Writer>>,
     /// Current encoding mode: false = ANSI, true = UTF-8.
     utf8: bool,
-    /// Whether we have already switched (to avoid double-switch).
-    switched: bool,
 }
 
 impl<F: Fs> PackWriter<F> {
@@ -39,7 +37,6 @@ impl<F: Fs> PackWriter<F> {
             tmp_path,
             writer: Some(writer),
             utf8,
-            switched: utf8, // if starting in UTF-8, consider it already "switched"
         })
     }
 
@@ -51,19 +48,22 @@ impl<F: Fs> PackWriter<F> {
             return false;
         }
 
-        // Write the line in current encoding.
-        if let Some(w) = self.writer.as_mut() {
-            let res = if self.utf8 {
-                w.write_all(line.as_bytes())
-            } else {
-                w.write_all(&string_to_ansi(line))
-            };
-            if res.is_err() {
-                return false;
-            }
-            if w.write_all(b"\r\n").is_err() {
-                return false;
-            }
+        // Write the line in current encoding. A missing writer means a previous
+        // encoding switch failed; reporting success here would install a
+        // catalog that silently lost every line after the failure.
+        let Some(w) = self.writer.as_mut() else {
+            return false;
+        };
+        let res = if self.utf8 {
+            w.write_all(line.as_bytes())
+        } else {
+            w.write_all(&string_to_ansi(line))
+        };
+        if res.is_err() {
+            return false;
+        }
+        if w.write_all(b"\r\n").is_err() {
+            return false;
         }
         true
     }
@@ -74,12 +74,8 @@ impl<F: Fs> PackWriter<F> {
     /// - Re-read ANSI file line by line and rewrite in UTF-8
     /// - Continue writing new lines directly to UTF-8 file
     fn switch_to_utf8(&mut self, fs: &F) -> bool {
-        if self.switched {
-            return true; // already switched
-        }
-        self.switched = true;
-
-        // Take the writer to close the ANSI file.
+        // Take the writer to close the ANSI file. A writer that is already gone
+        // belongs to a failed earlier switch, so there is nothing to convert.
         let mut writer = match self.writer.take() {
             Some(w) => w,
             None => return false,
@@ -867,5 +863,36 @@ mod tests {
 
         // No catalog created
         assert!(fs.file(Path::new("catalog.txt")).is_none());
+    }
+
+    /// A failed encoding switch consumes the writer. Writing after that used to
+    /// report success without writing anything, so `pack_files` installed a
+    /// catalog that had silently lost every remaining line.
+    #[test]
+    fn test_write_line_after_a_failed_switch_is_a_failure() {
+        use super::PackWriter;
+
+        let dir = Path::new("root");
+        let fs = MemFs::new();
+        fs.create_dir_all(dir).unwrap();
+        // The switch flushes the ANSI file, which fails here.
+        fs.fail_flush();
+        let mut writer = PackWriter::new(&fs, dir, false).unwrap();
+        assert!(
+            !writer.write_line(&fs, "😀.txt"),
+            "a failed switch must be reported"
+        );
+
+        // The writer is gone now, so a later non-ANSI line cannot switch
+        // either.
+        assert!(
+            !writer.write_line(&fs, "😀.txt"),
+            "switching without a writer must fail"
+        );
+        // An ANSI line needs no switch and must also be reported as a failure.
+        assert!(
+            !writer.write_line(&fs, "plain.txt"),
+            "writing without a writer must fail"
+        );
     }
 }
