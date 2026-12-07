@@ -44,6 +44,7 @@ mod temp_file;
 #[cfg(test)]
 mod integration_tests {
     use crate::archive::{open, close};
+    use crate::fs::RealFs;
     use crate::logging::{init, reset_for_test};
     use crate::pack::pack_files;
     use serial_test::serial;
@@ -164,6 +165,7 @@ mod integration_tests {
         init();
 
         let result = pack_files(
+            &RealFs,
             packed_file.to_string_lossy().as_ref(),
             &src_dir_str,
             &items,
@@ -231,7 +233,7 @@ mod integration_tests {
 
         let src = format!("{}\\", src_dir.to_string_lossy());
         let packed_file = temp_dir.path().join("catalog.txt");
-        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
 
         assert_eq!(result, 0, "pack_files failed with code {result}");
         let raw = fs::read(&packed_file).unwrap();
@@ -318,6 +320,7 @@ mod integration_tests {
         PROGRESS_NAMES.lock().unwrap().clear();
         set_process_data(Some(record_progress));
         let result = pack_files(
+            &RealFs,
             packed_file.to_string_lossy().as_ref(),
             &src_dir_str,
             &items,
@@ -346,7 +349,7 @@ mod integration_tests {
         let packed_file = temp_dir.path().join("empty.txt");
         let src = format!("{}\\", temp_dir.path().join("src").to_string_lossy());
 
-        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &[]);
+        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &[]);
 
         assert_eq!(
             result,
@@ -376,7 +379,7 @@ mod integration_tests {
         fs::write(&packed_file, b"stale catalog\r\n").unwrap();
 
         let items = vec!["file.txt".to_string()];
-        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
 
         assert_eq!(result, 0, "pack_files failed with code {}", result);
         let content = fs::read_to_string(&packed_file).unwrap();
@@ -407,7 +410,7 @@ mod integration_tests {
 
         // Every item disappeared before packing: no entry can be added.
         let items = vec!["missing.txt".to_string(), "also_missing.txt".to_string()];
-        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
 
         assert_eq!(result, crate::wcxhead::E_NO_FILES);
         assert_eq!(
@@ -438,7 +441,7 @@ mod integration_tests {
         let packed_file = temp_dir.path().join("catalog.txt");
 
         let items = vec!["missing.txt".to_string(), "file.txt".to_string()];
-        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
 
         assert_eq!(result, 0, "pack_files failed with code {}", result);
         let content = fs::read_to_string(&packed_file).unwrap();
@@ -477,7 +480,7 @@ mod integration_tests {
 
         let items = vec!["file.txt".to_string()];
         set_process_data(Some(cancel_progress));
-        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
         set_process_data(None);
 
         assert_eq!(result, crate::wcxhead::E_EABORTED);

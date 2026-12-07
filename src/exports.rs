@@ -13,6 +13,7 @@ use crate::archive::{
     close, fill_header, fill_header_ex, fill_header_ex_w, open, process_file, with_archive,
 };
 use crate::encoding::{ansi_list, cstr, opt_cstr, opt_wstr, wide, wide_list, wstr};
+use crate::fs::RealFs;
 use crate::wcxhead::*;
 use crate::logging::init;
 use crate::{log_debug, log_err};
@@ -159,7 +160,7 @@ pub unsafe extern "system" fn PackFiles(
             return E_BAD_DATA;
         }
         let src = opt_cstr(src_path).unwrap_or_default();
-        pack::pack_files(&cstr(packed_file), &src, &ansi_list(add_list))
+        pack::pack_files(&RealFs, &cstr(packed_file), &src, &ansi_list(add_list))
     }, E_NOT_SUPPORTED)
 }
 
@@ -270,7 +271,7 @@ pub unsafe extern "system" fn PackFilesW(
             return E_BAD_DATA;
         }
         let src = opt_wstr(src_path).unwrap_or_default();
-        pack::pack_files(&wstr(packed_file), &src, &wide_list(add_list))
+        pack::pack_files(&RealFs, &wstr(packed_file), &src, &wide_list(add_list))
     }, E_NOT_SUPPORTED)
 }
 
