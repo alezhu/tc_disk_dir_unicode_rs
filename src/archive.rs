@@ -409,7 +409,7 @@ where
     };
     // Now work with the per-archive mutex.
     let mut guard = arc.lock().ok()?;
-    Some(f(&mut *guard))
+    Some(f(&mut guard))
 }
 
 /// Open archive and return handle (0 on error, code in `open_result`).

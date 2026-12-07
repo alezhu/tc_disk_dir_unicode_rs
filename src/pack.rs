@@ -49,10 +49,8 @@ impl PackWriter {
     /// Returns true on success, false on I/O error.
     fn write_line(&mut self, line: &str) -> bool {
         // Check if we need to switch encoding.
-        if !self.utf8 && !ansi_representable(line) {
-            if !self.switch_to_utf8() {
-                return false;
-            }
+        if !self.utf8 && !ansi_representable(line) && !self.switch_to_utf8() {
+            return false;
         }
 
         // Write the line in current encoding.
@@ -295,12 +293,10 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
     };
 
     // Write SrcPath as first line if provided.
-    if !src.is_empty() {
-        if !writer.write_line(&src) {
-            let _ = fs::remove_file(writer.tmp_path());
-            log_err!("pack_files: write error (src line)");
-            return E_EWRITE;
-        }
+    if !src.is_empty() && !writer.write_line(&src) {
+        let _ = fs::remove_file(writer.tmp_path());
+        log_err!("pack_files: write error (src line)");
+        return E_EWRITE;
     }
 
     let mut run_ok = true;
