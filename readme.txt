@@ -85,6 +85,8 @@ This is free software, provided "as-is", without any warranty.
 
 History
 -------
+2026.12.08  Version 1.1.1
+            Cleanup of stray temporary files after a failed UTF-8 conversion.
 2026.12.07  Version 1.1.0
             Two installation packages (self-contained and smaller one using
             the Visual C++ runtime), catalogs with full paths, and many

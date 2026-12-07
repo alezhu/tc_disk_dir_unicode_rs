@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.1] - 2026-12-08
 
 ### Fixed
 
@@ -55,5 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The list can be opened in Word, Excel and other editors that understand
   TAB-delimited text.
 
+[1.1.1]: https://github.com/alezhu/tc_disk_dir_unicode_rs/releases/tag/v1.1.1
 [1.1.0]: https://github.com/alezhu/tc_disk_dir_unicode_rs/releases/tag/v1.1.0
 [1.0.0]: https://github.com/alezhu/tc_disk_dir_unicode_rs/releases
