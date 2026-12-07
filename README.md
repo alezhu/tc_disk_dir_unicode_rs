@@ -96,6 +96,22 @@ Folder names end with a backslash. Files are read from the source folder
 recorded in the list, so a catalog of a removable disk works again as soon as
 that disk is available.
 
+### Catalogs with full paths (no header line)
+
+If the catalog does not start with a header line (a line without TAB), the plugin
+determines the source folder from the first entry's full path. The drive/UNC root
+(e.g. `C:\`, `\\server\share\`, `\\?\C:\`) is preserved as the base folder.
+Subsequent entries that also contain a full path with the same root are resolved
+relative to that root. Entries with a different root (e.g. `D:\...` after `C:\...`)
+are **not** automatically rebased — they are read from their own full path.
+This matches the original DiskDir behavior for search results spanning multiple
+drives.
+
+If you need to relocate a multi-root catalog, use the volume-change callback
+(`ChangeVolProc`/`ChangeVolProcW`): when the plugin asks for a new location for
+an entry, the path you provide becomes the new base for that root only. Other
+roots are unaffected.
+
 A catalog is a snapshot: it remembers where each original was and how large it
 was, not its contents. If an original was edited after the catalog was made,
 copying it out still works — you get the current file, even when its size no

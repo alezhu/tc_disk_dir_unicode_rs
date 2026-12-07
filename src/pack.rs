@@ -197,15 +197,13 @@ static PACKER_PROCESS_DATA: Mutex<Option<ProcessDataProc>> = Mutex::new(None);
 static PACKER_PROCESS_DATA_W: Mutex<Option<ProcessDataProcW>> = Mutex::new(None);
 
 pub(crate) fn set_process_data(proc_: Option<ProcessDataProc>) {
-    if let Ok(mut guard) = PACKER_PROCESS_DATA.lock() {
-        *guard = proc_;
-    }
+    let mut guard = PACKER_PROCESS_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = proc_;
 }
 
 pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
-    if let Ok(mut guard) = PACKER_PROCESS_DATA_W.lock() {
-        *guard = proc_;
-    }
+    let mut guard = PACKER_PROCESS_DATA_W.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = proc_;
 }
 
 /// Packer progress: Unicode callback first, then ANSI. false = abort.
@@ -216,13 +214,13 @@ pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
 /// DiskDir plugin.
 fn progress(name: &str, size: u64) -> bool {
     let sz = size.min(i32::MAX as u64) as i32;
-    let w = PACKER_PROCESS_DATA_W.lock().ok().map(|g| *g).unwrap_or(None);
-    if let Some(cb) = w {
+    let w = PACKER_PROCESS_DATA_W.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cb) = *w {
         let mut n = wide(name);
         return unsafe { cb(n.as_mut_ptr(), sz) } != 0;
     }
-    let a = PACKER_PROCESS_DATA.lock().ok().map(|g| *g).unwrap_or(None);
-    if let Some(cb) = a {
+    let a = PACKER_PROCESS_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cb) = *a {
         let mut n = string_to_ansi(name);
         n.push(0);
         return unsafe { cb(n.as_mut_ptr(), sz) } != 0;
@@ -423,13 +421,18 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_filename, rewrite_ansi_as_utf8};
+    use super::{escape_filename, rewrite_ansi_as_utf8, pack_files, set_process_data, set_process_data_w};
     use crate::encoding::ansi_to_string;
+    use crate::fs::{Fs, MemFs, assert_no_temp_files};
+    use crate::wcxhead::{E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES};
+    use serial_test::serial;
+    use std::path::Path;
 
     /// The ANSI file written before the switch is not UTF-8: its bytes must be
     /// decoded through the system code page, otherwise re-reading a name like
     /// "Привет.txt" in cp1251 fails with an invalid UTF-8 error.
     #[test]
+    #[serial]
     fn test_rewrite_ansi_as_utf8_decodes_ansi_bytes() {
         // 0x80..0x82 are invalid UTF-8 lead bytes on every code page.
         let ansi_entry: &[u8] = b"\x80\x81\x82.txt\t0\t2024.1.1\t0:0.0";
@@ -495,5 +498,340 @@ mod tests {
     #[test]
     fn test_escape_filename_no_special_chars() {
         assert_eq!(escape_filename("normal_filename.txt"), "normal_filename.txt");
+    }
+
+    // --- pack_files error scenario tests on MemFs ---
+
+    #[test]
+    #[serial]
+    fn test_pack_files_success_ansi_on_memfs() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+        fs.create_dir_all(&dir.join("dir")).unwrap(); // proper directory
+
+        let items = vec!["file.txt".to_string(), "dir\\".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+        let packed = "catalog.txt";
+
+        let result = pack_files(&fs, packed, &src, &items);
+        assert_eq!(result, 0);
+
+        let content = fs.file(Path::new(packed)).unwrap();
+        let content_str = String::from_utf8(content).unwrap();
+        // Should be ANSI (no BOM) since all names are ASCII
+        assert!(!content_str.starts_with('\u{FEFF}'));
+        assert!(content_str.contains("file.txt"));
+        assert!(content_str.contains("dir\\"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_success_utf8_on_memfs() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        // Use a name that's not ANSI-representable (emoji)
+        fs.put_file(dir.join("😀.txt"), b"content");
+
+        let items = vec!["😀.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+        let packed = "catalog.txt";
+
+        let result = pack_files(&fs, packed, &src, &items);
+        assert_eq!(result, 0);
+
+        let content = fs.file(Path::new(packed)).unwrap();
+        // Should be UTF-8 with BOM
+        assert!(content.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let content_str = String::from_utf8(content[3..].to_vec()).unwrap();
+        assert!(content_str.contains("😀.txt"));
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_rename_fails_keeps_old_catalog() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+        // Pre-existing catalog
+        fs.put_file(Path::new("catalog.txt"), b"old catalog");
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        fs.fail_rename();
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_ECREATE);
+
+        // Old catalog must be intact
+        let content = fs.file(Path::new("catalog.txt")).unwrap();
+        assert_eq!(content, b"old catalog");
+
+        // No temp files left
+        assert_no_temp_files(&fs, Path::new("."));
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_write_error_mid_packing() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file1.txt"), b"content1");
+        fs.put_file(dir.join("file2.txt"), b"content2");
+
+        let items = vec!["file1.txt".to_string(), "file2.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+        let packed = "catalog.txt";
+
+        // Fail write after some bytes (will fail on second file)
+        fs.fail_write_after(50);
+        let result = pack_files(&fs, packed, &src, &items);
+        assert_eq!(result, E_EWRITE);
+
+        // No catalog created (since no previous catalog existed)
+        assert!(fs.file(Path::new(packed)).is_none());
+
+        // No temp files left
+        assert_no_temp_files(&fs, dir);
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_temp_creation_fails() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        fs.fail_temp();
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_ECREATE);
+
+        // Nothing created
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+        assert_no_temp_files(&fs, dir);
+    }
+
+    /// Progress callback that always returns 0 (cancel).
+    unsafe extern "system" fn cancel_progress_ansi(_name: *mut u8, _size: i32) -> i32 {
+        eprintln!("cancel_progress_ansi called");
+        0
+    }
+
+    /// Progress callback that always returns 0 (cancel).
+    unsafe extern "system" fn cancel_progress_wide(_name: *mut u16, _size: i32) -> i32 {
+        0
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_cancel_ansi_callback() {
+        set_process_data(None);
+        set_process_data_w(None);
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+        // Pre-existing catalog in current directory
+        fs.put_file(Path::new("catalog.txt"), b"old catalog");
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        set_process_data(Some(cancel_progress_ansi));
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        set_process_data(None);
+
+        assert_eq!(result, E_EABORTED);
+
+        // Old catalog intact
+        let content = fs.file(Path::new("catalog.txt")).unwrap();
+        assert_eq!(content, b"old catalog");
+
+        // No temp files left
+        assert_no_temp_files(&fs, Path::new("."));
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_cancel_wide_callback() {
+        set_process_data(None);
+        set_process_data_w(None);
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+        // Pre-existing catalog in current directory
+        fs.put_file(Path::new("catalog.txt"), b"old catalog");
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        set_process_data_w(Some(cancel_progress_wide));
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        set_process_data_w(None);
+
+        assert_eq!(result, E_EABORTED);
+
+        // Old catalog intact
+        let content = fs.file(Path::new("catalog.txt")).unwrap();
+        assert_eq!(content, b"old catalog");
+
+        // No temp files left
+        assert_no_temp_files(&fs, Path::new("."));
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_all_items_unavailable() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        // Pre-existing catalog
+        fs.put_file(Path::new("catalog.txt"), b"old catalog");
+
+        let items = vec!["missing1.txt".to_string(), "missing2.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_NO_FILES);
+
+        // Old catalog intact
+        let content = fs.file(Path::new("catalog.txt")).unwrap();
+        assert_eq!(content, b"old catalog");
+
+        // No temp files left
+        assert_no_temp_files(&fs, dir);
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_flush_error_on_finalize() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        // Enable flush error - will be triggered on finalize
+        fs.fail_flush();
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_EWRITE);
+
+        // No catalog created
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+
+        // No temp files left
+        assert_no_temp_files(&fs, dir);
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_utf8_switch_fail_second_temp_creation() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        // First file is ANSI-representable
+        fs.put_file(dir.join("ascii.txt"), b"content");
+        // Second file needs UTF-8 (emoji)
+        fs.put_file(dir.join("😀.txt"), b"content");
+
+        let items = vec!["ascii.txt".to_string(), "😀.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        // Fail temp creation after 1 (first ANSI temp succeeds, second UTF-8 temp fails)
+        fs.fail_temp_after(1);
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_EWRITE);
+
+        // No catalog created
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+
+        // No temp files left
+        assert_no_temp_files(&fs, dir);
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_utf8_switch_fail_read_ansi() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        // First file is ANSI-representable
+        fs.put_file(dir.join("ascii.txt"), b"content");
+        // Second file needs UTF-8
+        fs.put_file(dir.join("😀.txt"), b"content");
+
+        let items = vec!["ascii.txt".to_string(), "😀.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        // Enable read error - will be triggered when reading the ANSI temp file during switch
+        fs.fail_read_after(10);
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_EWRITE);
+
+        // No catalog created
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+
+        // No temp files left
+        assert_no_temp_files(&fs, dir);
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_utf8_switch_fail_write_recoding() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        // First file is ANSI-representable
+        fs.put_file(dir.join("ascii.txt"), b"content");
+        // Second file needs UTF-8
+        fs.put_file(dir.join("😀.txt"), b"content");
+
+        let items = vec!["ascii.txt".to_string(), "😀.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        // Fail write during recoding (after ANSI temp is written and read back)
+        // Use a lower limit to ensure it triggers during recoding
+        fs.fail_write_after(50);
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_EWRITE);
+
+        // No catalog created
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+
+        // No temp files left
+        assert_no_temp_files(&fs, dir);
+    }
+
+    #[test]
+    #[serial]
+    fn test_pack_files_remove_file_error_on_cleanup_does_not_change_error() {
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        // Cause a write error, then also fail remove_file during cleanup
+        fs.fail_write_after(10);
+        fs.fail_remove_file();
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        // The primary error should be E_EWRITE, not affected by remove_file failure
+        assert_eq!(result, E_EWRITE);
+
+        // No catalog created
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
     }
 }

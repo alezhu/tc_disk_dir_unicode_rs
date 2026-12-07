@@ -99,7 +99,7 @@ impl FsWriter for RealFsWriter {
 
 #[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use mem::MemFs;
+pub(crate) use mem::{MemFs, assert_no_temp_files};
 
 /// In-memory filesystem for unit tests.
 #[cfg(test)]
@@ -155,9 +155,10 @@ mod mem {
 
     impl MemFs {
         pub(crate) fn new() -> Self {
-            Self {
-                state: Arc::new(Mutex::new(State::default())),
-            }
+            let state = Arc::new(Mutex::new(State::default()));
+            // The current directory "." should always exist
+            state.lock().unwrap().dirs.insert(PathBuf::from("."));
+            Self { state }
         }
 
         fn lock(&self) -> MutexGuard<'_, State> {
