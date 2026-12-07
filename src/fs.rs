@@ -99,7 +99,7 @@ impl FsWriter for RealFsWriter {
 
 #[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use mem::{MemFs, assert_no_temp_files};
+pub(crate) use mem::{assert_no_temp_files, MemFs};
 
 /// In-memory filesystem for unit tests.
 #[cfg(test)]
@@ -107,8 +107,8 @@ mod mem {
     use std::collections::{HashMap, HashSet};
     use std::io::{self, BufRead, Read, Write};
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex, MutexGuard};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::SystemTime;
 
     use super::{Fs, FsMetadata, FsWriter};
@@ -172,23 +172,34 @@ mod mem {
             if let Some(parent) = path.parent() {
                 insert_dir_chain(&mut state.dirs, parent);
             }
-            state.files.insert(path, FileEntry {
-                data: data.into(),
-                last_write_time: SystemTime::now(),
-            });
+            state.files.insert(
+                path,
+                FileEntry {
+                    data: data.into(),
+                    last_write_time: SystemTime::now(),
+                },
+            );
         }
 
         /// Put a file with a specific modification time.
-        pub(crate) fn put_file_with_time(&self, path: impl Into<PathBuf>, data: impl Into<Vec<u8>>, time: SystemTime) {
+        pub(crate) fn put_file_with_time(
+            &self,
+            path: impl Into<PathBuf>,
+            data: impl Into<Vec<u8>>,
+            time: SystemTime,
+        ) {
             let path = path.into();
             let mut state = self.lock();
             if let Some(parent) = path.parent() {
                 insert_dir_chain(&mut state.dirs, parent);
             }
-            state.files.insert(path, FileEntry {
-                data: data.into(),
-                last_write_time: time,
-            });
+            state.files.insert(
+                path,
+                FileEntry {
+                    data: data.into(),
+                    last_write_time: time,
+                },
+            );
         }
 
         /// Return a copy of a file's contents.
@@ -198,13 +209,18 @@ mod mem {
 
         /// Return a file's modification time.
         pub(crate) fn file_time(&self, path: impl AsRef<Path>) -> Option<SystemTime> {
-            self.lock().files.get(path.as_ref()).map(|e| e.last_write_time)
+            self.lock()
+                .files
+                .get(path.as_ref())
+                .map(|e| e.last_write_time)
         }
 
         /// List all files in a directory (non-recursive).
         pub(crate) fn list_dir(&self, dir: &Path) -> Vec<PathBuf> {
             let state = self.lock();
-            state.files.keys()
+            state
+                .files
+                .keys()
                 .filter(|p| p.parent() == Some(dir))
                 .cloned()
                 .collect()
@@ -279,12 +295,18 @@ mod mem {
 
         fn open_read(&self, path: &Path) -> io::Result<Self::Reader> {
             let state = self.lock();
-            let entry = state.files.get(path).cloned().ok_or_else(|| not_found(path))?;
+            let entry = state
+                .files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| not_found(path))?;
             Ok(MemReader {
                 data: entry.data,
                 pos: 0,
                 consumed: 0,
-                read_error_limit: Arc::new(AtomicUsize::new(state.faults.read_error_after.unwrap_or(usize::MAX))),
+                read_error_limit: Arc::new(AtomicUsize::new(
+                    state.faults.read_error_after.unwrap_or(usize::MAX),
+                )),
             })
         }
 
@@ -344,7 +366,11 @@ mod mem {
             if state.faults.remove_file_error {
                 return Err(io::Error::other("injected remove_file error"));
             }
-            state.files.remove(path).map(|_| ()).ok_or_else(|| not_found(path))
+            state
+                .files
+                .remove(path)
+                .map(|_| ())
+                .ok_or_else(|| not_found(path))
         }
 
         fn metadata(&self, path: &Path) -> io::Result<FsMetadata> {
@@ -352,7 +378,8 @@ mod mem {
             if let Some(entry) = state.files.get(path) {
                 // Convert SystemTime to u64 (100ns intervals since 1601)
                 // For simplicity, we'll use a simple conversion
-                let last_write = entry.last_write_time
+                let last_write = entry
+                    .last_write_time
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos() as u64)
                     .unwrap_or(0);
@@ -431,10 +458,13 @@ mod mem {
             let written = if let Some(limit) = state.faults.write_error_after {
                 let allowed = limit.saturating_sub(self.written);
                 if buf.len() > allowed {
-                    let entry = state.files.entry(self.path.clone()).or_insert_with(|| FileEntry {
-                        data: Vec::new(),
-                        last_write_time: SystemTime::now(),
-                    });
+                    let entry = state
+                        .files
+                        .entry(self.path.clone())
+                        .or_insert_with(|| FileEntry {
+                            data: Vec::new(),
+                            last_write_time: SystemTime::now(),
+                        });
                     entry.data.extend_from_slice(&buf[..allowed]);
                     self.written += allowed;
                     return Err(io::Error::other("injected write error"));
@@ -443,10 +473,13 @@ mod mem {
             } else {
                 buf.len()
             };
-            let entry = state.files.entry(self.path.clone()).or_insert_with(|| FileEntry {
-                data: Vec::new(),
-                last_write_time: SystemTime::now(),
-            });
+            let entry = state
+                .files
+                .entry(self.path.clone())
+                .or_insert_with(|| FileEntry {
+                    data: Vec::new(),
+                    last_write_time: SystemTime::now(),
+                });
             entry.data.extend_from_slice(&buf[..written]);
             self.written += written;
             Ok(written)
@@ -496,7 +529,7 @@ mod mem {
         use std::path::Path;
         use std::time::UNIX_EPOCH;
 
-        use super::{Fs, FsWriter, MemFs, assert_no_temp_files};
+        use super::{assert_no_temp_files, Fs, FsWriter, MemFs};
 
         #[test]
         fn mem_fs_supports_basic_file_operations() {
@@ -664,7 +697,10 @@ mod mem {
 
             let files = fs.list_dir(dir);
             assert_eq!(files.len(), 2);
-            let names: Vec<_> = files.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+            let names: Vec<_> = files
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+                .collect();
             assert!(names.contains(&"a.txt".to_string()));
             assert!(names.contains(&"b.txt".to_string()));
 

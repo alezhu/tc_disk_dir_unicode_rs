@@ -21,7 +21,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{OnceLock, Mutex};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Global logger state.
@@ -64,23 +64,30 @@ pub(crate) fn init() {
     }
 
     let log_path = log_file_path();
-    match OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-    {
+    match OpenOptions::new().create(true).append(true).open(&log_path) {
         Ok(file) => {
-            let mut logger = LOGGER.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+            let mut logger = LOGGER
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             *logger = Some(Logger { file });
             // Write session start marker (only once)
             if let Some(l) = logger.as_mut() {
-                let _ = writeln!(l.file, "=== Diskdir plugin session started at {} ===", timestamp());
+                let _ = writeln!(
+                    l.file,
+                    "=== Diskdir plugin session started at {} ===",
+                    timestamp()
+                );
                 let _ = l.file.flush();
             }
         }
         Err(e) => {
             // Silently fail — logging is best-effort
-            eprintln!("diskdir: failed to open log file {}: {}", log_path.display(), e);
+            eprintln!(
+                "diskdir: failed to open log file {}: {}",
+                log_path.display(),
+                e
+            );
         }
     }
 
@@ -119,7 +126,10 @@ fn timestamp() -> String {
 
 /// Write a formatted log line.
 pub(crate) fn write_log(level: &str, target: &str, msg: &str) {
-    let mut logger = LOGGER.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    let mut logger = LOGGER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(l) = logger.as_mut() {
         let _ = writeln!(l.file, "{} [{}] {}: {}", timestamp(), level, target, msg);
         let _ = l.file.flush();
@@ -199,11 +209,18 @@ mod chrono_like {
         let min = (secs_of_day % 3600) / 60;
         let sec = secs_of_day % 60;
 
-        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", year, month, day, hour, min, sec, millis)
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+            year, month, day, hour, min, sec, millis
+        )
     }
 
     fn days_in_year(year: u64) -> u64 {
-        if is_leap(year) { 366 } else { 365 }
+        if is_leap(year) {
+            366
+        } else {
+            365
+        }
     }
 
     fn is_leap(year: u64) -> bool {

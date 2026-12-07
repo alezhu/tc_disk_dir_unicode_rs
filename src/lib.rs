@@ -34,15 +34,15 @@ mod dos_time;
 mod encoding;
 mod exports;
 mod fs;
-#[allow(dead_code)]
-mod wcxhead;
 mod logging;
 mod pack;
 mod temp_file;
+#[allow(dead_code)]
+mod wcxhead;
 
 #[cfg(test)]
 mod integration_tests {
-    use crate::archive::{open_real, close};
+    use crate::archive::{close, open_real};
     use crate::fs::RealFs;
     use crate::logging::{init, reset_for_test};
     use crate::pack::pack_files;
@@ -80,7 +80,8 @@ mod integration_tests {
 
     /// Get the log file path.
     fn log_path() -> std::path::PathBuf {
-        std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string())).join("diskdir.log")
+        std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string()))
+            .join("diskdir.log")
     }
 
     /// Read log file content, return empty string if not exists.
@@ -114,8 +115,15 @@ mod integration_tests {
         let mut open_result = 0;
         let handle = open_real(test_file.to_string_lossy().to_string(), &mut open_result);
 
-        assert_ne!(handle, 0, "Failed to open archive, open_result={}", open_result);
-        println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
+        assert_ne!(
+            handle, 0,
+            "Failed to open archive, open_result={}",
+            open_result
+        );
+        println!(
+            "SUCCESS: Archive opened, handle={}, open_result={}",
+            handle, open_result
+        );
 
         // Close the archive
         close(handle);
@@ -130,7 +138,10 @@ mod integration_tests {
         println!("Log content:\n{}", content);
 
         // Verify log contains expected entries
-        assert!(content.contains("session started"), "Log missing session start");
+        assert!(
+            content.contains("session started"),
+            "Log missing session start"
+        );
         assert!(content.contains("open:"), "Log missing open entries");
     }
 
@@ -189,7 +200,10 @@ mod integration_tests {
         println!("Log content:\n{}", content);
 
         // Verify log contains expected entries
-        assert!(content.contains("pack_files:"), "Log missing pack_files entries");
+        assert!(
+            content.contains("pack_files:"),
+            "Log missing pack_files entries"
+        );
     }
 
     /// Regression test: switching the catalog from ANSI to UTF-8 must re-read
@@ -232,7 +246,12 @@ mod integration_tests {
 
         let src = format!("{}\\", src_dir.to_string_lossy());
         let packed_file = temp_dir.path().join("catalog.txt");
-        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(
+            &RealFs,
+            packed_file.to_string_lossy().as_ref(),
+            &src,
+            &items,
+        );
 
         assert_eq!(result, 0, "pack_files failed with code {result}");
         let raw = fs::read(&packed_file).unwrap();
@@ -378,7 +397,12 @@ mod integration_tests {
         fs::write(&packed_file, b"stale catalog\r\n").unwrap();
 
         let items = vec!["file.txt".to_string()];
-        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(
+            &RealFs,
+            packed_file.to_string_lossy().as_ref(),
+            &src,
+            &items,
+        );
 
         assert_eq!(result, 0, "pack_files failed with code {}", result);
         let content = fs::read_to_string(&packed_file).unwrap();
@@ -409,7 +433,12 @@ mod integration_tests {
 
         // Every item disappeared before packing: no entry can be added.
         let items = vec!["missing.txt".to_string(), "also_missing.txt".to_string()];
-        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(
+            &RealFs,
+            packed_file.to_string_lossy().as_ref(),
+            &src,
+            &items,
+        );
 
         assert_eq!(result, crate::wcxhead::E_NO_FILES);
         assert_eq!(
@@ -422,7 +451,10 @@ mod integration_tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temporary files left behind: {leftovers:?}"
+        );
     }
 
     #[test]
@@ -440,7 +472,12 @@ mod integration_tests {
         let packed_file = temp_dir.path().join("catalog.txt");
 
         let items = vec!["missing.txt".to_string(), "file.txt".to_string()];
-        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(
+            &RealFs,
+            packed_file.to_string_lossy().as_ref(),
+            &src,
+            &items,
+        );
 
         assert_eq!(result, 0, "pack_files failed with code {}", result);
         let content = fs::read_to_string(&packed_file).unwrap();
@@ -479,7 +516,12 @@ mod integration_tests {
 
         let items = vec!["file.txt".to_string()];
         set_process_data(Some(cancel_progress));
-        let result = pack_files(&RealFs, packed_file.to_string_lossy().as_ref(), &src, &items);
+        let result = pack_files(
+            &RealFs,
+            packed_file.to_string_lossy().as_ref(),
+            &src,
+            &items,
+        );
         set_process_data(None);
 
         assert_eq!(result, crate::wcxhead::E_EABORTED);
@@ -494,7 +536,10 @@ mod integration_tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temporary files left behind: {leftovers:?}"
+        );
     }
 
     #[test]
@@ -516,8 +561,15 @@ mod integration_tests {
         let mut open_result = 0;
         let handle = open_real(test_file.to_string_lossy().to_string(), &mut open_result);
 
-        assert_ne!(handle, 0, "Failed to open archive, open_result={}", open_result);
-        println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
+        assert_ne!(
+            handle, 0,
+            "Failed to open archive, open_result={}",
+            open_result
+        );
+        println!(
+            "SUCCESS: Archive opened, handle={}, open_result={}",
+            handle, open_result
+        );
 
         // Close the archive
         close(handle);
@@ -526,7 +578,10 @@ mod integration_tests {
         // Check log file - should NOT exist
         let log_path = log_path();
         println!("\nLog file: {}", log_path.display());
-        assert!(!log_path.exists(), "Log file should not exist when DISKDIR_LOG is not set");
+        assert!(
+            !log_path.exists(),
+            "Log file should not exist when DISKDIR_LOG is not set"
+        );
         println!("Verified: no log file created when logging disabled");
     }
 
@@ -552,7 +607,11 @@ mod integration_tests {
         let handle = open_real(test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_eq!(handle, 0, "Expected failure for non-existent file");
-        assert_eq!(open_result, crate::wcxhead::E_EOPEN, "Expected E_EOPEN error code");
+        assert_eq!(
+            open_result,
+            crate::wcxhead::E_EOPEN,
+            "Expected E_EOPEN error code"
+        );
         println!("SUCCESS: Got expected error, open_result={}", open_result);
 
         // Check log file
@@ -565,7 +624,10 @@ mod integration_tests {
 
         // Verify log contains error entry
         assert!(content.contains("ERROR"), "Log missing ERROR entry");
-        assert!(content.contains("failed to open file"), "Log missing file open error");
+        assert!(
+            content.contains("failed to open file"),
+            "Log missing file open error"
+        );
     }
 
     #[test]
@@ -606,29 +668,32 @@ mod integration_tests {
 
         // Verify log contains encoding warnings
         assert!(content.contains("WARN"), "Log missing WARN entry");
-        assert!(content.contains("could not be represented in ANSI") || content.contains("non-ANSI characters"), 
-            "Log missing ANSI representation warning");
+        assert!(
+            content.contains("could not be represented in ANSI")
+                || content.contains("non-ANSI characters"),
+            "Log missing ANSI representation warning"
+        );
     }
 }
 
 #[cfg(test)]
 mod escape_roundtrip_tests {
-    use crate::pack::escape_filename;
     use crate::archive::unescape_filename;
+    use crate::pack::escape_filename;
 
     #[test]
     fn test_escape_unescape_roundtrip() {
         let test_cases = [
             "simple.txt",
             "name\twith\ttabs",
-            "\tleading-tab.txt", // TAB as the first character of the name
-            r"name\with\backslashes",      // path with backslashes - preserved
+            "\tleading-tab.txt",      // TAB as the first character of the name
+            r"name\with\backslashes", // path with backslashes - preserved
             "name\nwith\nnewlines",
             "name\rwith\rcarriage",
-            "a\t\n\r\\b",                  // mixed special chars + backslash (regular string: \\b = \b)
+            "a\t\n\r\\b", // mixed special chars + backslash (regular string: \\b = \b)
             "",
             "no-special-chars",
-            r"C:\Users\Name\Documents\file.txt",  // normal Windows path
+            r"C:\Users\Name\Documents\file.txt", // normal Windows path
             r"\\server\share\dir\file.txt",      // UNC path
             r"\\?\C:\very\long\path\file.txt",   // extended-length path
             r"\\?\UNC\server\share\dir\file.txt", // extended-length UNC path
@@ -637,7 +702,11 @@ mod escape_roundtrip_tests {
         for input in test_cases {
             let escaped = escape_filename(input);
             let roundtrip = unescape_filename(&escaped);
-            assert_eq!(roundtrip, input, "Roundtrip failed for: {:?} (escaped: {:?})", input, escaped);
+            assert_eq!(
+                roundtrip, input,
+                "Roundtrip failed for: {:?} (escaped: {:?})",
+                input, escaped
+            );
         }
     }
 }

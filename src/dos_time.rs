@@ -10,8 +10,8 @@ use std::ptr::null;
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Storage::FileSystem::SetFileTime;
 use windows_sys::Win32::System::Time::{
-    FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
-    TzSpecificLocalTimeToSystemTime, GetTimeZoneInformation, TIME_ZONE_INFORMATION,
+    FileTimeToSystemTime, GetTimeZoneInformation, SystemTimeToFileTime,
+    SystemTimeToTzSpecificLocalTime, TzSpecificLocalTimeToSystemTime, TIME_ZONE_INFORMATION,
 };
 
 /// DOS time: (date << 16) | time.
@@ -194,7 +194,9 @@ pub(crate) fn set_file_dos_time_by_handle(file: &std::fs::File, dos: i32) -> io:
 
 #[cfg(test)]
 mod tests {
-    use super::{local_systemtime_from_filetime, pack_dos_time, parse_dos_time, set_file_dos_time_by_path};
+    use super::{
+        local_systemtime_from_filetime, pack_dos_time, parse_dos_time, set_file_dos_time_by_path,
+    };
     use std::os::windows::fs::MetadataExt;
 
     #[test]

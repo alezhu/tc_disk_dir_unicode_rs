@@ -197,12 +197,16 @@ static PACKER_PROCESS_DATA: Mutex<Option<ProcessDataProc>> = Mutex::new(None);
 static PACKER_PROCESS_DATA_W: Mutex<Option<ProcessDataProcW>> = Mutex::new(None);
 
 pub(crate) fn set_process_data(proc_: Option<ProcessDataProc>) {
-    let mut guard = PACKER_PROCESS_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = PACKER_PROCESS_DATA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *guard = proc_;
 }
 
 pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
-    let mut guard = PACKER_PROCESS_DATA_W.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = PACKER_PROCESS_DATA_W
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     *guard = proc_;
 }
 
@@ -214,12 +218,16 @@ pub(crate) fn set_process_data_w(proc_: Option<ProcessDataProcW>) {
 /// DiskDir plugin.
 fn progress(name: &str, size: u64) -> bool {
     let sz = size.min(i32::MAX as u64) as i32;
-    let w = PACKER_PROCESS_DATA_W.lock().unwrap_or_else(|e| e.into_inner());
+    let w = PACKER_PROCESS_DATA_W
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(cb) = *w {
         let mut n = wide(name);
         return unsafe { cb(n.as_mut_ptr(), sz) } != 0;
     }
-    let a = PACKER_PROCESS_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    let a = PACKER_PROCESS_DATA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(cb) = *a {
         let mut n = string_to_ansi(name);
         n.push(0);
@@ -230,7 +238,12 @@ fn progress(name: &str, size: u64) -> bool {
 
 /// Write item list to text archive. Returns WCX error code.
 pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String]) -> i32 {
-    log_debug!("pack_files: packed={}, src={}, items_count={}", packed, src, items.len());
+    log_debug!(
+        "pack_files: packed={}, src={}, items_count={}",
+        packed,
+        src,
+        items.len()
+    );
     if items.is_empty() {
         log_warn!("pack_files: no items to pack");
         return E_NO_FILES;
@@ -257,8 +270,8 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
             rel.pop();
         }
         let _is_dir = false; // we don't have metadata yet, but directories get trailing \\
-        // The formatted line includes: escaped_name\tsize\tdate\ttime
-        // Since we don't have metadata yet, just check the name part (most likely source of non-ANSI).
+                             // The formatted line includes: escaped_name\tsize\tdate\ttime
+                             // Since we don't have metadata yet, just check the name part (most likely source of non-ANSI).
         let rel_escaped = escape_filename(&rel);
         // Construct a sample line with placeholder metadata to check encoding.
         let sample_line = format!("{}\t0\t1980.1.1\t0:0.0", rel_escaped);
@@ -271,7 +284,11 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
     let mut writer = match PackWriter::new(fs, target_dir, start_utf8) {
         Ok(w) => w,
         Err(e) => {
-            log_err!("pack_files: failed to create temporary archive for {}: {}", packed, e);
+            log_err!(
+                "pack_files: failed to create temporary archive for {}: {}",
+                packed,
+                e
+            );
             return E_ECREATE;
         }
     };
@@ -395,7 +412,10 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
     // entries cannot be opened, so never replace a working one with it.
     if !run_ok || added == 0 {
         if let Err(e) = fs.remove_file(&final_tmp_path) {
-            log_warn!("pack_files: failed to delete temporary archive on error/abort: {}", e);
+            log_warn!(
+                "pack_files: failed to delete temporary archive on error/abort: {}",
+                e
+            );
         }
         if !run_ok {
             log_debug!("pack_files: aborted by user");
@@ -421,9 +441,11 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_filename, rewrite_ansi_as_utf8, pack_files, set_process_data, set_process_data_w};
+    use super::{
+        escape_filename, pack_files, rewrite_ansi_as_utf8, set_process_data, set_process_data_w,
+    };
     use crate::encoding::ansi_to_string;
-    use crate::fs::{Fs, MemFs, assert_no_temp_files};
+    use crate::fs::{assert_no_temp_files, Fs, MemFs};
     use crate::wcxhead::{E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES};
     use serial_test::serial;
     use std::path::Path;
@@ -457,7 +479,10 @@ mod tests {
     #[test]
     fn test_escape_filename_backslash_not_escaped() {
         // Backslash is NOT escaped (Windows path separator)
-        assert_eq!(escape_filename(r"name\with\backslashes"), r"name\with\backslashes");
+        assert_eq!(
+            escape_filename(r"name\with\backslashes"),
+            r"name\with\backslashes"
+        );
     }
 
     #[test]
@@ -475,13 +500,19 @@ mod tests {
     #[test]
     fn test_escape_filename_newline() {
         // LF -> |n
-        assert_eq!(escape_filename("name\nwith\nnewlines"), "name|nwith|nnewlines");
+        assert_eq!(
+            escape_filename("name\nwith\nnewlines"),
+            "name|nwith|nnewlines"
+        );
     }
 
     #[test]
     fn test_escape_filename_carriage_return() {
         // CR -> |r
-        assert_eq!(escape_filename("name\rwith\rcarriage"), "name|rwith|rcarriage");
+        assert_eq!(
+            escape_filename("name\rwith\rcarriage"),
+            "name|rwith|rcarriage"
+        );
     }
 
     #[test]
@@ -497,7 +528,10 @@ mod tests {
 
     #[test]
     fn test_escape_filename_no_special_chars() {
-        assert_eq!(escape_filename("normal_filename.txt"), "normal_filename.txt");
+        assert_eq!(
+            escape_filename("normal_filename.txt"),
+            "normal_filename.txt"
+        );
     }
 
     // --- pack_files error scenario tests on MemFs ---

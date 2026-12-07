@@ -88,7 +88,10 @@ mod tests {
         let (path, file) = create_unique_temp(&deep, "uc").unwrap();
         drop(file);
 
-        assert!(path.len() > 248, "test path must exceed the old limit: {path}");
+        assert!(
+            path.len() > 248,
+            "test path must exceed the old limit: {path}"
+        );
         assert!(fs::metadata(&path).unwrap().is_file());
     }
 }

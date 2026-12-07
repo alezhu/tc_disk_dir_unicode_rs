@@ -10,16 +10,16 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, addr_of_mut};
 
-use crate::constants::{CHUNK_SIZE, UTF8_BOM, FILE_ATTRIBUTE_DIRECTORY};
+use crate::constants::{CHUNK_SIZE, FILE_ATTRIBUTE_DIRECTORY, UTF8_BOM};
 use crate::dos_time::parse_dos_time;
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
-use crate::fs::{Fs, FsWriter};
 #[cfg(test)]
 use crate::fs::MemFs;
+use crate::fs::{Fs, FsWriter};
 use crate::wcxhead::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
 use crate::{log_debug, log_err, log_warn};
-use std::io::BufReader;
 use std::fs::File;
+use std::io::BufReader;
 
 /// Enum replacing `Box<dyn BufRead + Send>` to avoid dynamic dispatch overhead.
 /// In release builds only the `Real` variant is used; `Mem` is for tests.
@@ -377,7 +377,10 @@ impl Archive {
             // Skip lines without TAB separator (comments, annotations, EOF markers like 0x1A, etc.)
             // The catalog is a plain text file that users may edit manually.
             if !line.contains('\t') {
-                log_warn!("next_entry: skipping line without field separator: {:?}", line);
+                log_warn!(
+                    "next_entry: skipping line without field separator: {:?}",
+                    line
+                );
                 continue;
             }
 
@@ -422,9 +425,20 @@ impl Archive {
             let size = psize.and_then(|s| s.trim().parse::<u64>().ok());
             let dos_time = parse_dos_time(pdate, ptime);
 
-            self.cur = Entry { file_name: file_name.clone(), is_dir, size, dos_time };
+            self.cur = Entry {
+                file_name: file_name.clone(),
+                is_dir,
+                size,
+                dos_time,
+            };
 
-            log_debug!("next_entry: file_name={}, is_dir={}, size={:?}, dos_time={}", file_name, is_dir, size, dos_time);
+            log_debug!(
+                "next_entry: file_name={}, is_dir={}, size={:?}, dos_time={}",
+                file_name,
+                is_dir,
+                size,
+                dos_time
+            );
             return Ok(self.cur.clone());
         }
     }
@@ -537,7 +551,11 @@ fn open_with_reader(reader: CatalogReader, name: String, open_result: &mut i32) 
             false
         };
         if !has_valid_entry {
-            log_warn!("open: invalid format, first_line={:?}, second_line={:?}", first_line, second_line);
+            log_warn!(
+                "open: invalid format, first_line={:?}, second_line={:?}",
+                first_line,
+                second_line
+            );
             *open_result = E_UNKNOWN_FORMAT;
             return 0;
         }
@@ -550,7 +568,12 @@ fn open_with_reader(reader: CatalogReader, name: String, open_result: &mut i32) 
         src_dir: String::new(),
         source_line_seen: false,
         last_cur_dir: String::new(),
-        cur: Entry { file_name: String::new(), is_dir: false, size: None, dos_time: -1 },
+        cur: Entry {
+            file_name: String::new(),
+            is_dir: false,
+            size: None,
+            dos_time: -1,
+        },
         change_vol: None,
         change_vol_w: None,
         process_data: None,
@@ -635,8 +658,16 @@ fn size_parts(size: Option<u64>) -> (i32, i32) {
 
 pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entry) {
     ptr::write_bytes(data as *mut u8, 0, std::mem::size_of::<HeaderData>());
-    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, MAX_PATH_ANSI, arc_name);
-    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, MAX_PATH_ANSI, &e.file_name);
+    copy_ansi(
+        addr_of_mut!((*data).arc_name) as *mut u8,
+        MAX_PATH_ANSI,
+        arc_name,
+    );
+    copy_ansi(
+        addr_of_mut!((*data).file_name) as *mut u8,
+        MAX_PATH_ANSI,
+        &e.file_name,
+    );
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -659,8 +690,16 @@ pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: 
     (*data).cmt_size = cmt_size;
     (*data).cmt_state = cmt_state;
     (*data).reserved = reserved;
-    copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, MAX_PATH_WIDE, arc_name);
-    copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, MAX_PATH_WIDE, &e.file_name);
+    copy_ansi(
+        addr_of_mut!((*data).arc_name) as *mut u8,
+        MAX_PATH_WIDE,
+        arc_name,
+    );
+    copy_ansi(
+        addr_of_mut!((*data).file_name) as *mut u8,
+        MAX_PATH_WIDE,
+        &e.file_name,
+    );
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -685,8 +724,16 @@ pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, 
     (*data).cmt_size = cmt_size;
     (*data).cmt_state = cmt_state;
     (*data).reserved = reserved;
-    copy_wide(addr_of_mut!((*data).arc_name) as *mut u16, MAX_PATH_WIDE, arc_name);
-    copy_wide(addr_of_mut!((*data).file_name) as *mut u16, MAX_PATH_WIDE, &e.file_name);
+    copy_wide(
+        addr_of_mut!((*data).arc_name) as *mut u16,
+        MAX_PATH_WIDE,
+        arc_name,
+    );
+    copy_wide(
+        addr_of_mut!((*data).file_name) as *mut u16,
+        MAX_PATH_WIDE,
+        &e.file_name,
+    );
     if e.is_dir {
         (*data).file_attr = FILE_ATTRIBUTE_DIRECTORY;
     }
@@ -746,7 +793,13 @@ pub(crate) unsafe fn process_file<F: Fs>(
     dest_path: Option<String>,
     dest_name: Option<String>,
 ) -> i32 {
-    log_debug!("process_file: operation={}, cur_file_name={}, cur_is_dir={}, cur_unp_size={:?}", operation, ar.cur.file_name, ar.cur.is_dir, ar.cur.size);
+    log_debug!(
+        "process_file: operation={}, cur_file_name={}, cur_is_dir={}, cur_unp_size={:?}",
+        operation,
+        ar.cur.file_name,
+        ar.cur.is_dir,
+        ar.cur.size
+    );
     if operation != PK_EXTRACT && operation != PK_TEST {
         log_debug!("process_file: operation is PK_SKIP, returning 0");
         return 0; // PK_SKIP
@@ -786,7 +839,11 @@ pub(crate) unsafe fn process_file<F: Fs>(
     // Trim a leading separator from the entry name: src_dir already ends with
     // '\', so a name like "\dir\file" would otherwise yield "C:\\dir\\file"
     // (Windows normalizes it, but the doubled '\\' leaks into logs).
-    let mut src_path = format!("{}{}", ar.src_dir, ar.cur.file_name.trim_start_matches(['\\', '/']));
+    let mut src_path = format!(
+        "{}{}",
+        ar.src_dir,
+        ar.cur.file_name.trim_start_matches(['\\', '/'])
+    );
     log_debug!("process_file: source path={}", src_path);
     const MAX_VOLUME_RETRIES: u32 = 3;
     let mut retries = 0;
@@ -843,13 +900,21 @@ pub(crate) unsafe fn process_file<F: Fs>(
     let (tmp_path, mut out) = if operation == PK_EXTRACT {
         let target_dir = Path::new(&trg).parent().unwrap_or(Path::new("."));
         if let Err(e) = fs.create_dir_all(target_dir) {
-            log_err!("process_file: failed to create directory {:?}: {}", target_dir, e);
+            log_err!(
+                "process_file: failed to create directory {:?}: {}",
+                target_dir,
+                e
+            );
             return E_ECREATE;
         }
         match fs.create_temp(target_dir, "uc") {
             Ok((path, file)) => (path, Some(file)),
             Err(e) => {
-                log_err!("process_file: failed to create temporary file in {:?}: {}", target_dir, e);
+                log_err!(
+                    "process_file: failed to create temporary file in {:?}: {}",
+                    target_dir,
+                    e
+                );
                 return E_ECREATE;
             }
         }
@@ -931,7 +996,11 @@ pub(crate) unsafe fn process_file<F: Fs>(
         // Set time on temp file while handle is still open (avoids extra CreateFile)
         if let Some(f) = out.as_mut() {
             if let Err(e) = f.set_dos_time(ar.cur.dos_time) {
-                log_warn!("process_file: failed to set file time on {}: {}", tmp_path.display(), e);
+                log_warn!(
+                    "process_file: failed to set file time on {}: {}",
+                    tmp_path.display(),
+                    e
+                );
             }
         }
     }
@@ -951,7 +1020,11 @@ pub(crate) unsafe fn process_file<F: Fs>(
     // For PK_TEST no temp file is created, so skip cleanup.
     if operation == PK_EXTRACT && (result != 0 || cancelled) {
         if let Err(e) = fs.remove_file(&tmp_path) {
-            log_warn!("process_file: failed to delete temp file {}: {}", tmp_path.display(), e);
+            log_warn!(
+                "process_file: failed to delete temp file {}: {}",
+                tmp_path.display(),
+                e
+            );
         }
     }
 
@@ -981,7 +1054,10 @@ mod tests {
         fs::write(&archive_path, "first line\r\nsecond line\r\n").unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
 
         assert_eq!(handle, 0, "plain text must not open as a catalog");
         assert_eq!(open_result, E_UNKNOWN_FORMAT);
@@ -998,7 +1074,10 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let entry = with_archive(handle, |ar| ar.next_entry()).unwrap();
@@ -1018,7 +1097,10 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let (entry1, entry2, bad) = with_archive(handle, |ar| {
@@ -1031,7 +1113,11 @@ mod tests {
 
         assert_eq!(entry1.file_name, "file.txt");
         assert_eq!(entry2.file_name, "another.txt");
-        assert_eq!(bad, Some(E_END_ARCHIVE), "should reach end of archive after skipping invalid line");
+        assert_eq!(
+            bad,
+            Some(E_END_ARCHIVE),
+            "should reach end of archive after skipping invalid line"
+        );
     }
 
     #[test]
@@ -1047,7 +1133,10 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let (entry1, entry2, bad) = with_archive(handle, |ar| {
@@ -1060,7 +1149,11 @@ mod tests {
 
         assert_eq!(entry1.file_name, "file.txt");
         assert_eq!(entry2.file_name, "another.txt");
-        assert_eq!(bad, Some(E_END_ARCHIVE), "should reach end of archive after skipping invalid line");
+        assert_eq!(
+            bad,
+            Some(E_END_ARCHIVE),
+            "should reach end of archive after skipping invalid line"
+        );
     }
 
     #[test]
@@ -1081,14 +1174,23 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("missing").join("nested");
         let result = unsafe {
             with_archive(handle, |ar| {
                 ar.next_entry().unwrap();
-                process_file(&RealFs, ar, PK_EXTRACT, Some(dest.to_string_lossy().into_owned()), None)
+                process_file(
+                    &RealFs,
+                    ar,
+                    PK_EXTRACT,
+                    Some(dest.to_string_lossy().into_owned()),
+                    None,
+                )
             })
             .unwrap()
         };
@@ -1121,7 +1223,10 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1130,7 +1235,13 @@ mod tests {
             with_archive(handle, |ar| {
                 let mut results = Vec::new();
                 while ar.next_entry().is_ok() {
-                    results.push(process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                    results.push(process_file(
+                        &RealFs,
+                        ar,
+                        PK_EXTRACT,
+                        Some(dest_str.clone()),
+                        None,
+                    ));
                 }
                 results
             })
@@ -1273,7 +1384,10 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1284,7 +1398,13 @@ mod tests {
                 let mut results = Vec::new();
                 for _ in 0..2 {
                     ar.next_entry().unwrap();
-                    results.push(process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                    results.push(process_file(
+                        &RealFs,
+                        ar,
+                        PK_EXTRACT,
+                        Some(dest_str.clone()),
+                        None,
+                    ));
                 }
                 (results, ar.src_dir.clone())
             })
@@ -1330,7 +1450,10 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1341,7 +1464,13 @@ mod tests {
                 let mut results = Vec::new();
                 for _ in 0..2 {
                     ar.next_entry().unwrap();
-                    results.push(process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                    results.push(process_file(
+                        &RealFs,
+                        ar,
+                        PK_EXTRACT,
+                        Some(dest_str.clone()),
+                        None,
+                    ));
                 }
                 results
             })
@@ -1351,7 +1480,10 @@ mod tests {
 
         assert_eq!(results, vec![0, 0], "extraction failed: {results:?}");
         assert_eq!(fs::read(dest.join("trip").join("1.jpg")).unwrap(), b"first");
-        assert_eq!(fs::read(dest.join("trip").join("2.jpg")).unwrap(), b"second");
+        assert_eq!(
+            fs::read(dest.join("trip").join("2.jpg")).unwrap(),
+            b"second"
+        );
 
         // No observed source path may contain a doubled backslash.
         let asked: Vec<String> = ASKED_SOURCE_PATHS.lock().unwrap().clone();
@@ -1371,7 +1503,10 @@ mod tests {
         fs::write(&archive_path, "file.txt\t5\t2024.01.15\t12:30:45\r\n").unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         // A panic while the per-archive guard is held poisons the mutex.
@@ -1396,7 +1531,10 @@ mod tests {
     #[test]
     fn test_unescape_filename_backslash_preserved() {
         // Backslash is never an escape character (path separator)
-        assert_eq!(unescape_filename(r"name\with\backslashes"), r"name\with\backslashes");
+        assert_eq!(
+            unescape_filename(r"name\with\backslashes"),
+            r"name\with\backslashes"
+        );
     }
 
     #[test]
@@ -1408,13 +1546,19 @@ mod tests {
     #[test]
     fn test_unescape_filename_newline() {
         // |n -> LF
-        assert_eq!(unescape_filename(r"name|nwith|nnewlines"), "name\nwith\nnewlines");
+        assert_eq!(
+            unescape_filename(r"name|nwith|nnewlines"),
+            "name\nwith\nnewlines"
+        );
     }
 
     #[test]
     fn test_unescape_filename_carriage_return() {
         // |r -> CR
-        assert_eq!(unescape_filename(r"name|rwith|rcarriage"), "name\rwith\rcarriage");
+        assert_eq!(
+            unescape_filename(r"name|rwith|rcarriage"),
+            "name\rwith\rcarriage"
+        );
     }
 
     #[test]
@@ -1430,7 +1574,10 @@ mod tests {
 
     #[test]
     fn test_unescape_filename_no_special_chars() {
-        assert_eq!(unescape_filename("normal_filename.txt"), "normal_filename.txt");
+        assert_eq!(
+            unescape_filename("normal_filename.txt"),
+            "normal_filename.txt"
+        );
     }
 
     #[test]
@@ -1461,7 +1608,10 @@ mod tests {
             unescape_filename(r"\\?\UNC\server\share\dir\file.txt"),
             r"\\?\UNC\server\share\dir\file.txt"
         );
-        assert_eq!(unescape_filename(r"\\.\C:\dir\file.txt"), r"\\.\C:\dir\file.txt");
+        assert_eq!(
+            unescape_filename(r"\\.\C:\dir\file.txt"),
+            r"\\.\C:\dir\file.txt"
+        );
     }
 
     #[test]
@@ -1481,8 +1631,16 @@ mod tests {
         let cases = [
             (r"C:\dir\file.txt", r"\dir\file.txt", r"C:\"),
             (r"C:dir\file.txt", r"dir\file.txt", r"C:"),
-            (r"\\server\share\dir\file.txt", r"\dir\file.txt", r"\\server\share\"),
-            (r"\\nas\share\dir\file.txt", r"\dir\file.txt", r"\\nas\share\"),
+            (
+                r"\\server\share\dir\file.txt",
+                r"\dir\file.txt",
+                r"\\server\share\",
+            ),
+            (
+                r"\\nas\share\dir\file.txt",
+                r"\dir\file.txt",
+                r"\\nas\share\",
+            ),
             (r"\\?\C:\dir\file.txt", r"\dir\file.txt", r"\\?\C:\"),
             (
                 r"\\?\UNC\server\share\dir\file.txt",
@@ -1506,17 +1664,17 @@ mod tests {
             );
             assert_ne!(handle, 0, "open failed with {open_result} for {full}");
 
-            let (entry, src_dir) = with_archive(handle, |ar| {
-                (ar.next_entry().unwrap(), ar.src_dir.clone())
-            })
-            .unwrap();
+            let (entry, src_dir) =
+                with_archive(handle, |ar| (ar.next_entry().unwrap(), ar.src_dir.clone())).unwrap();
             close(handle);
 
             assert_eq!(entry.file_name, expected_name, "file_name for {full}");
             assert_eq!(src_dir, expected_src_dir, "src_dir for {full}");
 
-            let joined =
-                format!("{src_dir}{}", entry.file_name.trim_start_matches(['\\', '/']));
+            let joined = format!(
+                "{src_dir}{}",
+                entry.file_name.trim_start_matches(['\\', '/'])
+            );
             assert_eq!(joined, full, "src_dir + file_name for {full}");
         }
     }
@@ -1548,7 +1706,10 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out").join("nested");
@@ -1571,7 +1732,10 @@ mod tests {
 
         assert_eq!(result, 0, "extraction failed with {result}");
         assert_eq!(src_dir, drive_root, "src_dir must be the root of the drive");
-        assert_eq!(file_name, rel_path, "file_name must be the path inside the root");
+        assert_eq!(
+            file_name, rel_path,
+            "file_name must be the path inside the root"
+        );
         assert_eq!(fs::read(dest.join("file.txt")).unwrap(), b"payload");
     }
 
