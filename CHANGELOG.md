@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Internal: introduced a filesystem abstraction for file operations; catalog packing uses it, and unit tests can use an in-memory filesystem with injectable I/O failures (no user-visible change).
+- Internal: introduced a filesystem abstraction for file operations; catalog packing, opening and extraction use it, and unit tests can use an in-memory filesystem with injectable I/O failures (no user-visible change).
 
 ### Fixed
 

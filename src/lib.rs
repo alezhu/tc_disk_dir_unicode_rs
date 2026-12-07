@@ -33,7 +33,6 @@ mod constants;
 mod dos_time;
 mod encoding;
 mod exports;
-#[allow(dead_code)]
 mod fs;
 #[allow(dead_code)]
 mod wcxhead;
@@ -113,7 +112,7 @@ mod integration_tests {
         println!("Test file: {}", test_file.display());
 
         let mut open_result = 0;
-        let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
+        let handle = open(&RealFs, test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_ne!(handle, 0, "Failed to open archive, open_result={}", open_result);
         println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
@@ -243,7 +242,7 @@ mod integration_tests {
         );
 
         let mut open_result = 0;
-        let handle = open(packed_file.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, packed_file.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
         let names = with_archive(handle, |ar| {
             let mut names = Vec::new();
@@ -277,7 +276,7 @@ mod integration_tests {
         fs::write(&archive_path, vec![b'A'; 512 * 1024]).unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().to_string(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().to_string(), &mut open_result);
 
         assert_eq!(handle, 0, "oversized archive must be rejected");
         assert_eq!(open_result, crate::wcxhead::E_UNKNOWN_FORMAT);
@@ -515,7 +514,7 @@ mod integration_tests {
         println!("Test file: {}", test_file.display());
 
         let mut open_result = 0;
-        let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
+        let handle = open(&RealFs, test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_ne!(handle, 0, "Failed to open archive, open_result={}", open_result);
         println!("SUCCESS: Archive opened, handle={}, open_result={}", handle, open_result);
@@ -550,7 +549,7 @@ mod integration_tests {
         println!("Test file: {}", test_file.display());
 
         let mut open_result = 0;
-        let handle = open(test_file.to_string_lossy().to_string(), &mut open_result);
+        let handle = open(&RealFs, test_file.to_string_lossy().to_string(), &mut open_result);
 
         assert_eq!(handle, 0, "Expected failure for non-existent file");
         assert_eq!(open_result, crate::wcxhead::E_EOPEN, "Expected E_EOPEN error code");

@@ -27,7 +27,7 @@ pub(crate) trait FsWriter: Write {
 
 /// Minimal filesystem interface used by the plugin.
 pub(crate) trait Fs {
-    type Reader: BufRead + Send;
+    type Reader: BufRead + Send + 'static;
     type Writer: FsWriter + Send;
 
     fn open_read(&self, path: &Path) -> io::Result<Self::Reader>;

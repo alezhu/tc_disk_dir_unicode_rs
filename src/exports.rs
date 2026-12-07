@@ -50,7 +50,7 @@ pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle 
         let name = cstr(d.arc_name);
         log_debug!("OpenArchive: arc_name={:?}", name);
         let mut open_result = 0;
-        let h = open(name, &mut open_result);
+        let h = open(&RealFs, name, &mut open_result);
         // Per WCX spec open_result = 0 on success, else error code.
         let open_result_val = if h == 0 { open_result } else { 0 };
         d.open_result = open_result_val;
@@ -112,7 +112,7 @@ pub unsafe extern "system" fn ProcessFile(
 ) -> i32 {
     ffi_catch!({
         with_archive(h, |ar| {
-            process_file(ar, operation, opt_cstr(dest_path), opt_cstr(dest_name))
+            process_file(&RealFs, ar, operation, opt_cstr(dest_path), opt_cstr(dest_name))
         }).unwrap_or(E_BAD_ARCHIVE)
     }, E_BAD_ARCHIVE)
 }
@@ -185,7 +185,7 @@ pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handl
         let name = wstr(d.arc_name);
         log_debug!("OpenArchiveW: arc_name={:?}", name);
         let mut open_result = 0;
-        let h = open(name, &mut open_result);
+        let h = open(&RealFs, name, &mut open_result);
         let open_result_val = if h == 0 { open_result } else { 0 };
         d.open_result = open_result_val;
         log_debug!("OpenArchiveW: handle={}, open_result={}", h, open_result_val);
@@ -220,7 +220,7 @@ pub unsafe extern "system" fn ProcessFileW(
 ) -> i32 {
     ffi_catch!({
         with_archive(h, |ar| {
-            process_file(ar, operation, opt_wstr(dest_path), opt_wstr(dest_name))
+            process_file(&RealFs, ar, operation, opt_wstr(dest_path), opt_wstr(dest_name))
         }).unwrap_or(E_BAD_ARCHIVE)
     }, E_BAD_ARCHIVE)
 }

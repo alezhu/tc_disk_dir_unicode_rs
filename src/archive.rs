@@ -6,16 +6,15 @@
 //!   name<TAB>size<TAB>year.month.day<TAB>hours:minutes.seconds
 //! Directory names end with '\'.
 
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 use std::ptr::{self, addr_of_mut};
 
 use crate::constants::{CHUNK_SIZE, UTF8_BOM, FILE_ATTRIBUTE_DIRECTORY};
-use crate::dos_time::{parse_dos_time, set_file_dos_time_by_handle};
+use crate::dos_time::parse_dos_time;
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
+use crate::fs::{Fs, FsWriter};
 use crate::wcxhead::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
-use crate::temp_file::create_unique_temp;
 use crate::{log_debug, log_err, log_warn};
 
 /// Strip drive/UNC prefix from a Windows path, returning the relative part.
@@ -174,7 +173,7 @@ fn next_handle_key() -> &'static std::sync::atomic::AtomicUsize {
 /// Open archive state; stored in the handle registry.
 pub(crate) struct Archive {
     name: String,
-    reader: BufReader<File>,
+    reader: Box<dyn BufRead + Send>,
     utf8: bool,
     src_dir: String,
     /// Whether the optional leading source-directory line has been handled.
@@ -185,6 +184,10 @@ pub(crate) struct Archive {
     change_vol_w: Option<ChangeVolProcW>,
     process_data: Option<ProcessDataProc>,
     process_data_w: Option<ProcessDataProcW>,
+    /// Lines already read during format validation, parsed before the reader.
+    pending_lines: Vec<Vec<u8>>,
+    /// Index of the next pending line.
+    pending_pos: usize,
     /// Reusable buffer for reading a single line.
     line_buf: Vec<u8>,
 }
@@ -227,6 +230,15 @@ fn read_capped_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result
     Ok(true)
 }
 
+/// Decode a raw line using the archive encoding.
+fn decode_line(buf: &[u8], utf8: bool) -> String {
+    if utf8 {
+        String::from_utf8_lossy(buf).into_owned()
+    } else {
+        ansi_to_string(buf)
+    }
+}
+
 /// Discard bytes up to and including the next `\n` (or EOF).
 fn skip_line_remainder<R: BufRead>(reader: &mut R) -> io::Result<()> {
     loop {
@@ -267,14 +279,14 @@ impl Archive {
 
     fn read_line(&mut self) -> Result<Option<String>, ()> {
         let utf8 = self.utf8;
-        let buf = &mut self.line_buf;
-        match read_capped_line(&mut self.reader, buf) {
+        if let Some(buf) = self.pending_lines.get(self.pending_pos) {
+            let line = decode_line(buf, utf8);
+            self.pending_pos += 1;
+            return Ok(Some(line));
+        }
+        match read_capped_line(&mut self.reader, &mut self.line_buf) {
             Ok(false) => Ok(None),
-            Ok(true) => Ok(Some(if utf8 {
-                String::from_utf8_lossy(buf).into_owned()
-            } else {
-                ansi_to_string(buf)
-            })),
+            Ok(true) => Ok(Some(decode_line(&self.line_buf, utf8))),
             Err(e) => {
                 log_err!("read_line: {}", e);
                 Err(())
@@ -413,26 +425,29 @@ where
 }
 
 /// Open archive and return handle (0 on error, code in `open_result`).
-pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
+pub(crate) fn open<F: Fs>(fs: &F, name: String, open_result: &mut i32) -> Handle {
     log_debug!("open: name={}", name);
-    let mut file = match File::open(&name) {
-        Ok(f) => f,
+    let reader = match fs.open_read(Path::new(&name)) {
+        Ok(r) => r,
         Err(e) => {
             log_err!("open: failed to open file: {}", e);
             *open_result = E_EOPEN;
             return 0;
         }
     };
+    let mut reader: Box<dyn BufRead + Send> = Box::new(reader);
 
     // Peek first few lines to validate format before accepting.
     // Format: optional first line without TAB (src_dir), then lines with TAB-separated fields.
     let mut utf8 = false;
+    // Lines read for validation are parsed first by the archive reader, so the
+    // file itself is read once and never reopened or seeked.
+    let mut pending_lines = Vec::new();
     {
-        let mut reader = BufReader::new(&file);
         if let Ok(b) = reader.fill_buf() {
             if b.starts_with(&UTF8_BOM) {
                 utf8 = true;
-                reader.consume(3);
+                reader.consume(UTF8_BOM.len());
                 log_debug!("open: UTF-8 BOM detected");
             }
         }
@@ -447,17 +462,14 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
                     if buf.is_empty() {
                         continue; // skip empty lines
                     }
-                    let line = if utf8 {
-                        String::from_utf8_lossy(&buf).into_owned()
-                    } else {
-                        ansi_to_string(&buf)
-                    };
+                    let line = decode_line(&buf, utf8);
                     if lines_read == 0 {
                         first_line = line;
                     } else {
                         second_line = line;
                     }
                     lines_read += 1;
+                    pending_lines.push(buf.clone());
                 }
                 Err(e) => {
                     log_err!("open: read error during format validation: {}", e);
@@ -487,22 +499,6 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
         }
     }
 
-    // Reset file position to start after validation
-    if let Err(e) = file.seek(SeekFrom::Start(0)) {
-        log_err!("open: failed to seek to start after validation: {}", e);
-        *open_result = E_EREAD;
-        return 0;
-    }
-
-    // Create the final reader for the archive
-    let mut reader = BufReader::new(file);
-    if utf8 {
-        if let Ok(buf) = reader.fill_buf() {
-            if buf.starts_with(&UTF8_BOM) && buf.len() >= UTF8_BOM.len() {
-                reader.consume(UTF8_BOM.len());
-            }
-        }
-    }
     let ar = Archive {
         name,
         reader,
@@ -515,6 +511,8 @@ pub(crate) fn open(name: String, open_result: &mut i32) -> Handle {
         change_vol_w: None,
         process_data: None,
         process_data_w: None,
+        pending_lines,
+        pending_pos: 0,
         line_buf: Vec::new(),
     };
     // Generate a new handle key and store in registry
@@ -663,7 +661,8 @@ fn strip_entry_rel_path(opened: &str, rel_path: &str) -> Option<String> {
 }
 
 /// ProcessFile / ProcessFileW: extract or test current entry.
-pub(crate) unsafe fn process_file(
+pub(crate) unsafe fn process_file<F: Fs>(
+    fs: &F,
     ar: &mut Archive,
     operation: i32,
     dest_path: Option<String>,
@@ -697,7 +696,7 @@ pub(crate) unsafe fn process_file(
     // Directories: just create
     if ar.cur.is_dir {
         if operation == PK_EXTRACT {
-            if let Err(e) = fs::create_dir_all(&trg) {
+            if let Err(e) = fs.create_dir_all(Path::new(&trg)) {
                 log_err!("process_file: failed to create directory {}: {}", trg, e);
                 return E_ECREATE;
             }
@@ -715,7 +714,7 @@ pub(crate) unsafe fn process_file(
     let mut retries = 0;
     let mut asked_path = false;
     let mut src = loop {
-        match File::open(&src_path) {
+        match fs.open_read(Path::new(&src_path)) {
             Ok(f) => {
                 // The user supplied a new location: remember it for the
                 // following entries. Strip the entry's full relative path from
@@ -765,11 +764,11 @@ pub(crate) unsafe fn process_file(
     // first instead of failing on a missing destination directory.
     let (tmp_path, mut out) = if operation == PK_EXTRACT {
         let target_dir = Path::new(&trg).parent().unwrap_or(Path::new("."));
-        if let Err(e) = fs::create_dir_all(target_dir) {
+        if let Err(e) = fs.create_dir_all(target_dir) {
             log_err!("process_file: failed to create directory {:?}: {}", target_dir, e);
             return E_ECREATE;
         }
-        match create_unique_temp(target_dir, "uc") {
+        match fs.create_temp(target_dir, "uc") {
             Ok((path, file)) => (path, Some(file)),
             Err(e) => {
                 log_err!("process_file: failed to create temporary file in {:?}: {}", target_dir, e);
@@ -777,9 +776,9 @@ pub(crate) unsafe fn process_file(
             }
         }
     } else {
-        (String::new(), None)
+        (PathBuf::new(), None)
     };
-    log_debug!("process_file: temp path={}", tmp_path);
+    log_debug!("process_file: temp path={}", tmp_path.display());
 
     // filename for progress callback
     let mut name_a = string_to_ansi(&ar.cur.file_name);
@@ -852,9 +851,9 @@ pub(crate) unsafe fn process_file(
 
     if result == 0 && !cancelled && operation == PK_EXTRACT {
         // Set time on temp file while handle is still open (avoids extra CreateFile)
-        if let Some(ref f) = out {
-            if let Err(e) = set_file_dos_time_by_handle(f, ar.cur.dos_time) {
-                log_warn!("process_file: failed to set file time on {}: {}", tmp_path, e);
+        if let Some(f) = out.as_mut() {
+            if let Err(e) = f.set_dos_time(ar.cur.dos_time) {
+                log_warn!("process_file: failed to set file time on {}: {}", tmp_path.display(), e);
             }
         }
     }
@@ -864,7 +863,7 @@ pub(crate) unsafe fn process_file(
 
     if result == 0 && !cancelled && operation == PK_EXTRACT {
         // Atomic replace (on Windows rename is atomic for same-volume replacement)
-        if let Err(e) = fs::rename(&tmp_path, &trg) {
+        if let Err(e) = fs.rename(&tmp_path, Path::new(&trg)) {
             log_err!("process_file: failed to rename temp file to target: {}", e);
             result = E_EWRITE;
         }
@@ -873,8 +872,8 @@ pub(crate) unsafe fn process_file(
     // On error or cancel during extraction, delete temp file.
     // For PK_TEST no temp file is created, so skip cleanup.
     if operation == PK_EXTRACT && (result != 0 || cancelled) {
-        if let Err(e) = fs::remove_file(&tmp_path) {
-            log_warn!("process_file: failed to delete temp file {}: {}", tmp_path, e);
+        if let Err(e) = fs.remove_file(&tmp_path) {
+            log_warn!("process_file: failed to delete temp file {}: {}", tmp_path.display(), e);
         }
     }
 
@@ -889,6 +888,7 @@ mod tests {
         strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
+    use crate::fs::RealFs;
     use crate::wcxhead::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
     use serial_test::serial;
     use std::fs;
@@ -903,7 +903,7 @@ mod tests {
         fs::write(&archive_path, "first line\r\nsecond line\r\n").unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
 
         assert_eq!(handle, 0, "plain text must not open as a catalog");
         assert_eq!(open_result, E_UNKNOWN_FORMAT);
@@ -920,7 +920,7 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let (entry1, entry2, bad) = with_archive(handle, |ar| {
@@ -949,7 +949,7 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let (entry1, entry2, bad) = with_archive(handle, |ar| {
@@ -983,14 +983,14 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("missing").join("nested");
         let result = unsafe {
             with_archive(handle, |ar| {
                 ar.next_entry().unwrap();
-                process_file(ar, PK_EXTRACT, Some(dest.to_string_lossy().into_owned()), None)
+                process_file(&RealFs, ar, PK_EXTRACT, Some(dest.to_string_lossy().into_owned()), None)
             })
             .unwrap()
         };
@@ -1023,7 +1023,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1032,7 +1032,7 @@ mod tests {
             with_archive(handle, |ar| {
                 let mut results = Vec::new();
                 while ar.next_entry().is_ok() {
-                    results.push(process_file(ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                    results.push(process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str.clone()), None));
                 }
                 results
             })
@@ -1175,7 +1175,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1186,7 +1186,7 @@ mod tests {
                 let mut results = Vec::new();
                 for _ in 0..2 {
                     ar.next_entry().unwrap();
-                    results.push(process_file(ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                    results.push(process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str.clone()), None));
                 }
                 (results, ar.src_dir.clone())
             })
@@ -1232,7 +1232,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1243,7 +1243,7 @@ mod tests {
                 let mut results = Vec::new();
                 for _ in 0..2 {
                     ar.next_entry().unwrap();
-                    results.push(process_file(ar, PK_EXTRACT, Some(dest_str.clone()), None));
+                    results.push(process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str.clone()), None));
                 }
                 results
             })
@@ -1379,6 +1379,7 @@ mod tests {
 
             let mut open_result = 0;
             let handle = open(
+                &RealFs,
                 archive_path.to_string_lossy().into_owned(),
                 &mut open_result,
             );
@@ -1426,7 +1427,7 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out").join("nested");
@@ -1435,6 +1436,7 @@ mod tests {
             with_archive(handle, |ar| {
                 let entry = ar.next_entry().unwrap();
                 let result = process_file(
+                    &RealFs,
                     ar,
                     PK_EXTRACT,
                     Some(dest_str.clone()),
