@@ -29,13 +29,13 @@ The plugin is provided in two variants, differing in how the C runtime (CRT) is 
 
 - **Static** (`tc_diskdir_unicode_<version>_static.zip`)
   - CRT linking: Statically linked (`+crt-static`)
-  - Size: Larger (~200 KB per DLL)
+  - Size: Larger (~300 KB per DLL)
   - Dependencies: **None** — fully self-contained
   - Use when: You want a drop-in DLL that works on any Windows without extra installers
 
 - **Dynamic** (`tc_diskdir_unicode_<version>_dynamic.zip`)
   - CRT linking: Dynamically linked (`-crt-static`)
-  - Size: Smaller (~50 KB per DLL)
+  - Size: Smaller (~200 KB per DLL)
   - Dependencies: Requires **Visual C++ Redistributable**
   - Use when: You prefer minimal size and the target machines already have the VC++ runtime
 
