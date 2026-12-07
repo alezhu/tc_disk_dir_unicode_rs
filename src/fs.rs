@@ -169,6 +169,8 @@ mod mem {
     #[derive(Default)]
     struct Faults {
         read_error_after: Option<usize>,
+        read_interrupted_once: bool,
+        open_read_error: bool,
         write_error_after: Option<usize>,
         rename_error: bool,
         set_dos_time_error: bool,
@@ -176,6 +178,7 @@ mod mem {
         flush_error: bool,
         remove_file_error: bool,
         temp_fail_after: Option<usize>,
+        metadata_time_override: Option<u64>,
     }
 
     /// Stored file entry with content and metadata.
@@ -282,6 +285,23 @@ mod mem {
             self.lock().faults.read_error_after = Some(bytes);
         }
 
+        /// Make the first read of every newly opened reader return
+        /// `ErrorKind::Interrupted` once, then succeed.
+        pub(crate) fn fail_read_interrupted_once(&self) {
+            self.lock().faults.read_interrupted_once = true;
+        }
+
+        /// Report this raw FILETIME value from [`Fs::metadata`] for files,
+        /// regardless of the stored modification time.
+        pub(crate) fn override_metadata_time(&self, filetime: u64) {
+            self.lock().faults.metadata_time_override = Some(filetime);
+        }
+
+        /// Make every later [`Fs::open_read`] fail.
+        pub(crate) fn fail_open_read(&self) {
+            self.lock().faults.open_read_error = true;
+        }
+
         pub(crate) fn fail_write_after(&self, bytes: usize) {
             self.lock().faults.write_error_after = Some(bytes);
         }
@@ -350,6 +370,9 @@ mod mem {
 
         fn open_read(&self, path: &Path) -> io::Result<Self::Reader> {
             let state = self.lock();
+            if state.faults.open_read_error {
+                return Err(io::Error::other("injected open_read error"));
+            }
             let entry = state
                 .files
                 .get(path)
@@ -360,6 +383,7 @@ mod mem {
                 pos: 0,
                 consumed: 0,
                 read_error_limit: state.faults.read_error_after.unwrap_or(usize::MAX),
+                interrupt_next_read: state.faults.read_interrupted_once,
             })
         }
 
@@ -429,10 +453,14 @@ mod mem {
         fn metadata(&self, path: &Path) -> io::Result<FsMetadata> {
             let state = self.lock();
             if let Some(entry) = state.files.get(path) {
+                let last_write_time = match state.faults.metadata_time_override {
+                    Some(filetime) => filetime,
+                    None => systemtime_to_filetime(entry.last_write_time),
+                };
                 return Ok(FsMetadata {
                     is_dir: false,
                     len: entry.data.len() as u64,
-                    last_write_time: systemtime_to_filetime(entry.last_write_time),
+                    last_write_time,
                 });
             }
             if state.dirs.contains(path) {
@@ -457,6 +485,8 @@ mod mem {
         consumed: usize,
         /// Byte offset at which reading starts to fail; `usize::MAX` never fails.
         read_error_limit: usize,
+        /// Whether the next `fill_buf` must report `ErrorKind::Interrupted`.
+        interrupt_next_read: bool,
     }
 
     impl Read for MemReader {
@@ -471,6 +501,13 @@ mod mem {
 
     impl BufRead for MemReader {
         fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.interrupt_next_read {
+                self.interrupt_next_read = false;
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "injected interrupted read",
+                ));
+            }
             let limit = self.read_error_limit;
             if limit == usize::MAX {
                 return Ok(&self.data[self.pos..]);
@@ -568,7 +605,7 @@ mod mem {
 
     #[cfg(test)]
     mod tests {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, Read, Write};
         use std::path::Path;
         use std::time::UNIX_EPOCH;
 
@@ -817,6 +854,129 @@ mod mem {
 
             assert_no_temp_files(&fs, dir);
         }
+
+        #[test]
+        fn mem_fs_default_matches_new() {
+            let fs = MemFs::default();
+            // `new` always registers the current directory, so a relative
+            // temp file can be created in it.
+            assert!(fs.create_temp(Path::new("."), "pk").is_ok());
+        }
+
+        #[test]
+        fn mem_fs_put_file_accepts_a_path_without_parent() {
+            // The root of the in-memory filesystem has no parent directory to
+            // create, so the directory chain is left alone.
+            let fs = MemFs::new();
+            fs.put_file("", b"root");
+            fs.put_file_with_time("", b"root2", UNIX_EPOCH);
+
+            assert_eq!(fs.file("").as_deref(), Some(&b"root2"[..]));
+            assert_eq!(fs.file_time("").unwrap(), UNIX_EPOCH);
+        }
+
+        #[test]
+        fn mem_fs_reports_missing_directory_and_files() {
+            let fs = MemFs::new();
+
+            // Temporary file creation requires the directory to exist.
+            let err = fs
+                .create_temp(Path::new("missing"), "pk")
+                .err()
+                .expect("temporary file must not be created");
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+            // Removing an unknown file reports the missing path.
+            let err = fs.remove_file(Path::new("missing.txt")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        }
+
+        #[test]
+        fn mem_fs_rename_accepts_a_target_without_parent() {
+            let fs = MemFs::new();
+            fs.put_file("from.txt", b"data");
+
+            // A bare file name has no parent directory to register.
+            fs.rename(Path::new("from.txt"), Path::new("")).unwrap();
+            assert!(fs.file("from.txt").is_none());
+            assert_eq!(fs.file("").as_deref(), Some(&b"data"[..]));
+        }
+
+        #[test]
+        fn mem_writer_recreates_a_removed_temp_file() {
+            // A writer keeps writing to its own path even after the file was
+            // removed behind its back.
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let (tmp, mut writer) = fs.create_temp(dir, "pk").unwrap();
+            fs.remove_file(&tmp).unwrap();
+            assert!(fs.file(&tmp).is_none());
+
+            writer.write_all(b"recreated").unwrap();
+            assert_eq!(fs.file(&tmp).as_deref(), Some(&b"recreated"[..]));
+        }
+
+        #[test]
+        fn mem_writer_recreates_a_removed_temp_file_on_a_write_error() {
+            // The same recovery is needed when the injected write error fires:
+            // the partial data still has to be stored.
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let (tmp, mut writer) = fs.create_temp(dir, "pk").unwrap();
+            fs.remove_file(&tmp).unwrap();
+            fs.fail_write_after(2);
+
+            let err = writer.write_all(b"abcdef").unwrap_err();
+            assert_eq!(err.to_string(), "injected write error");
+            assert_eq!(fs.file(&tmp).as_deref(), Some(&b"ab"[..]));
+        }
+
+        #[test]
+        fn mem_writer_set_dos_time_succeeds_without_fault() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let (_, mut writer) = fs.create_temp(dir, "pk").unwrap();
+            assert!(writer.set_dos_time(0).is_ok());
+        }
+
+        #[test]
+        fn mem_fs_read_can_report_a_single_interruption() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let file = dir.join("data.bin");
+            fs.put_file(file.clone(), b"0123456789");
+            fs.fail_read_interrupted_once();
+
+            let mut reader = fs.open_read(&file).unwrap();
+            let err = reader.fill_buf().unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+
+            // The fault is consumed by the first read only.
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf).unwrap();
+            assert_eq!(buf, b"0123456789");
+        }
+
+        #[test]
+        fn mem_fs_can_report_an_arbitrary_metadata_time() {
+            let fs = MemFs::new();
+            let dir = Path::new("root");
+            fs.create_dir_all(dir).unwrap();
+            let file = dir.join("data.bin");
+            fs.put_file(file.clone(), b"x");
+
+            // A value outside the FILETIME range must reach the caller as is,
+            // so callers that convert it can be tested on the failure path.
+            fs.override_metadata_time(u64::MAX);
+            assert_eq!(fs.metadata(&file).unwrap().last_write_time, u64::MAX);
+
+            // Directories keep their synthetic zero time.
+            assert_eq!(fs.metadata(dir).unwrap().last_write_time, 0);
+        }
     }
 }
 
@@ -897,6 +1057,20 @@ mod tests {
                 "path must be left unchanged: {path}"
             );
         }
+    }
+
+    #[test]
+    fn extended_path_keeps_a_non_unicode_path() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        // A lone surrogate has no UTF-8 representation, so the path cannot be
+        // rebuilt as an extended-length string and must be left alone.
+        let wide: Vec<u16> = "C:\\dir\\".encode_utf16().chain([0xD800]).collect();
+        let path = PathBuf::from(OsString::from_wide(&wide));
+        assert!(path.is_absolute(), "test path must be absolute");
+        assert!(path.to_str().is_none(), "test path must not be UTF-8");
+        assert_eq!(extended_path(&path).as_ref(), path.as_path());
     }
 
     #[test]

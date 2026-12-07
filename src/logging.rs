@@ -43,6 +43,11 @@ struct Logger {
     file: std::fs::File,
 }
 
+/// The process-wide logger slot.
+fn logger_slot() -> &'static Mutex<Option<Logger>> {
+    LOGGER.get_or_init(|| Mutex::new(None))
+}
+
 /// Initialize the logger if `DISKDIR_LOG` env var is set.
 ///
 /// Idempotent and safe to call from several threads at once: the first caller
@@ -59,10 +64,7 @@ pub(crate) fn init() {
     // initializes, everyone else re-checks the flag under the lock. A plain
     // check-then-set on INIT_DONE would let concurrent callers initialize
     // twice and append the session marker more than once.
-    let mut logger = LOGGER
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut logger = logger_slot().lock().unwrap_or_else(|e| e.into_inner());
     if INIT_DONE.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
@@ -77,16 +79,15 @@ pub(crate) fn init() {
         let log_path = log_file_path();
         match OpenOptions::new().create(true).append(true).open(&log_path) {
             Ok(file) => {
-                *logger = Some(Logger { file });
+                let mut opened = Logger { file };
                 // Write session start marker (only once)
-                if let Some(l) = logger.as_mut() {
-                    let _ = writeln!(
-                        l.file,
-                        "=== Diskdir plugin session started at {} ===",
-                        timestamp()
-                    );
-                    let _ = l.file.flush();
-                }
+                let _ = writeln!(
+                    opened.file,
+                    "=== Diskdir plugin session started at {} ===",
+                    timestamp()
+                );
+                let _ = opened.file.flush();
+                *logger = Some(opened);
             }
             Err(e) => {
                 // Silently fail — logging is best-effort
@@ -108,7 +109,7 @@ pub(crate) fn init() {
 pub(crate) fn reset_for_test() {
     INIT_DONE.store(false, std::sync::atomic::Ordering::Relaxed);
     LOGGING_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut logger) = LOGGER.get_or_init(|| Mutex::new(None)).lock() {
+    if let Ok(mut logger) = logger_slot().lock() {
         *logger = None;
     }
 }
@@ -134,10 +135,7 @@ fn timestamp() -> String {
 
 /// Write a formatted log line.
 pub(crate) fn write_log(level: &str, target: &str, msg: &str) {
-    let mut logger = LOGGER
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut logger = logger_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(l) = logger.as_mut() {
         let _ = writeln!(l.file, "{} [{}] {}: {}", timestamp(), level, target, msg);
         let _ = l.file.flush();
@@ -238,5 +236,119 @@ mod chrono_like {
     fn days_in_month(year: u64) -> [u64; 12] {
         let feb = if is_leap(year) { 29 } else { 28 };
         [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{init, log_file_path, logger_slot, reset_for_test, write_log};
+    use serial_test::serial;
+    use std::path::PathBuf;
+
+    /// Poison the global logger mutex so that every later lock recovers from
+    /// the poison instead of failing.
+    fn poison_logger_mutex() {
+        let mutex = logger_slot();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("poison the logger mutex");
+        }));
+        assert!(result.is_err(), "the helper must have panicked");
+    }
+
+    #[test]
+    #[serial]
+    fn log_path_falls_back_to_tmp_when_temp_is_missing() {
+        let saved_temp = std::env::var("TEMP").ok();
+        let saved_tmp = std::env::var("TMP").ok();
+
+        std::env::remove_var("TEMP");
+        std::env::set_var("TMP", r"C:\tmp-dir");
+        assert_eq!(log_file_path(), PathBuf::from(r"C:\tmp-dir\diskdir.log"));
+
+        std::env::set_var("TMP", r"D:\other");
+        assert_eq!(log_file_path(), PathBuf::from(r"D:\other\diskdir.log"));
+
+        restore("TEMP", saved_temp);
+        restore("TMP", saved_tmp);
+    }
+
+    #[test]
+    #[serial]
+    fn log_path_falls_back_to_current_directory_without_any_temp_variable() {
+        let saved_temp = std::env::var("TEMP").ok();
+        let saved_tmp = std::env::var("TMP").ok();
+
+        std::env::remove_var("TEMP");
+        std::env::remove_var("TMP");
+        assert_eq!(log_file_path(), PathBuf::from(".").join("diskdir.log"));
+
+        // An unset variable is restored by removing it again.
+        restore("TMP", None);
+        assert!(std::env::var("TMP").is_err());
+
+        restore("TEMP", saved_temp);
+        restore("TMP", saved_tmp);
+    }
+
+    /// Restore an environment variable that a test replaced.
+    fn restore(name: &str, value: Option<String>) {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn init_reports_an_unopenable_log_file() {
+        let saved_temp = std::env::var("TEMP").ok();
+
+        reset_for_test();
+        std::env::set_var("DISKDIR_LOG", "1");
+        // A directory that does not exist cannot hold the log file, so the
+        // logger stays disabled and the failure is only reported on stderr.
+        std::env::set_var("TEMP", r"\\?\Z:\no-such-log-directory\missing");
+        init();
+        // Logging stays enabled, but without a file every later write is a
+        // silent no-op.
+        write_log("WARN", "target", "message");
+        // A second init is a no-op and must not try to open the file again.
+        init();
+
+        std::env::remove_var("DISKDIR_LOG");
+        restore("TEMP", saved_temp);
+        reset_for_test();
+    }
+
+    #[test]
+    #[serial]
+    fn init_recovers_from_a_poisoned_logger_mutex() {
+        reset_for_test();
+        poison_logger_mutex();
+
+        std::env::remove_var("DISKDIR_LOG");
+        init();
+        assert!(!super::enabled());
+
+        reset_for_test();
+    }
+
+    #[test]
+    #[serial]
+    fn reset_and_write_log_recover_from_a_poisoned_logger_mutex() {
+        poison_logger_mutex();
+
+        // Both paths must work on a poisoned mutex instead of panicking.
+        reset_for_test();
+        write_log("INFO", "target", "message");
+    }
+
+    #[test]
+    #[serial]
+    fn write_log_without_an_open_logger_is_a_no_op() {
+        reset_for_test();
+        // No logger was opened, so the call has nothing to write to.
+        write_log("DEBUG", "target", "message");
     }
 }

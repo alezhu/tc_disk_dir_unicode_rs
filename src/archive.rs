@@ -132,19 +132,13 @@ fn find_unc_root_end(path: &str) -> &str {
         return "";
     };
 
-    let server_len = server.len();
-    let share_len = share.len();
-    let prefix_len = server_len + 1 + share_len; // server + \ + share
+    let prefix_len = server.len() + 1 + share.len(); // server + \ + share
 
-    // Check if there's a trailing backslash after share
+    // A backslash after the share means the path continues: return everything
+    // from that backslash onward. "server\share" alone has no relative part.
     if prefix_len < path.len() && path.as_bytes()[prefix_len] == b'\\' {
-        // There's a backslash after share - return everything from that backslash onward
         &path[prefix_len..]
-    } else if prefix_len == path.len() {
-        // Exactly "server\share" with no trailing backslash - return empty
-        ""
     } else {
-        // Malformed or no share part - return empty
         ""
     }
 }
@@ -785,6 +779,15 @@ fn strip_entry_rel_path(opened: &str, rel_path: &str) -> Option<String> {
     Some(base)
 }
 
+/// Progress callback chosen for the current entry.
+#[derive(Clone, Copy)]
+enum ProgressCallback {
+    /// Unicode callback (preferred).
+    Wide(ProcessDataProcW),
+    /// ANSI fallback.
+    Ansi(ProcessDataProc),
+}
+
 /// ProcessFile / ProcessFileW: extract or test current entry.
 pub(crate) unsafe fn process_file<F: Fs>(
     fs: &F,
@@ -927,8 +930,15 @@ pub(crate) unsafe fn process_file<F: Fs>(
     let mut name_a = string_to_ansi(&ar.cur.file_name);
     name_a.push(0);
     let mut name_w = wide(&ar.cur.file_name);
-    let show_progress =
-        ar.cur.size.unwrap_or(0) > 0 && (ar.process_data_w.is_some() || ar.process_data.is_some());
+    // The progress callback is only registered for entries with a known size;
+    // a Unicode callback takes precedence over an ANSI one.
+    let progress_cb = if ar.cur.size.unwrap_or(0) == 0 {
+        None
+    } else if let Some(cb) = ar.process_data_w {
+        Some(ProgressCallback::Wide(cb))
+    } else {
+        ar.process_data.map(ProgressCallback::Ansi)
+    };
 
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut result = 0i32;
@@ -955,16 +965,13 @@ pub(crate) unsafe fn process_file<F: Fs>(
                 break;
             }
         }
-        if show_progress {
+        if let Some(cb) = progress_cb {
             // WCX tProcessDataProc: Size is the number of bytes processed
             // since the previous call, so pass this chunk's size (`n`), not
             // the running `total_read`.
-            let go = if let Some(cb) = ar.process_data_w {
-                cb(name_w.as_mut_ptr(), n as i32)
-            } else if let Some(cb) = ar.process_data {
-                cb(name_a.as_mut_ptr(), n as i32)
-            } else {
-                1 // no callback registered, continue
+            let go = match cb {
+                ProgressCallback::Wide(cb) => cb(name_w.as_mut_ptr(), n as i32),
+                ProgressCallback::Ansi(cb) => cb(name_a.as_mut_ptr(), n as i32),
             };
             if go == 0 {
                 log_debug!("process_file: user cancelled via progress callback");
@@ -992,8 +999,10 @@ pub(crate) unsafe fn process_file<F: Fs>(
         }
     }
 
-    if result == 0 && !cancelled && operation == PK_EXTRACT {
-        // Set time on temp file while handle is still open (avoids extra CreateFile)
+    if result == 0 && !cancelled {
+        // Set time on temp file while handle is still open (avoids extra
+        // CreateFile). PK_TEST has no temporary file, so there is nothing to
+        // timestamp.
         if let Some(f) = out.as_mut() {
             if let Err(e) = f.set_dos_time(ar.cur.dos_time) {
                 log_warn!(
@@ -1035,12 +1044,15 @@ pub(crate) unsafe fn process_file<F: Fs>(
 #[cfg(test)]
 mod tests {
     use super::{
-        close, find_unc_root_end, open_real, process_file, read_capped_line, strip_drive,
-        strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
-        MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
+        close, fill_header_ex, find_unc_root_end, open_mem, open_real, process_file,
+        read_capped_line, strip_drive, strip_drive_letter_prefix, strip_entry_rel_path,
+        unescape_filename, with_archive, Entry, MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT,
     };
-    use crate::fs::{Fs, RealFs};
-    use crate::wcxhead::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
+    use crate::fs::{Fs, MemFs, RealFs};
+    use crate::wcxhead::{
+        HeaderDataEx, E_EABORTED, E_ECREATE, E_END_ARCHIVE, E_EOPEN, E_EREAD, E_EWRITE,
+        E_UNKNOWN_FORMAT, PK_TEST,
+    };
     use serial_test::serial;
     use std::fs;
     use std::io::Read;
@@ -1269,6 +1281,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_extract_copies_source_with_different_size() {
         // The catalog is a snapshot: the source may have been edited after it
         // was created. A size mismatch is only logged; the current file must
@@ -1296,6 +1309,7 @@ mod tests {
 
         let dest = dir.path().join("out");
         let dest_str = dest.to_string_lossy().into_owned();
+        start_logging();
         let results = unsafe {
             with_archive(handle, |ar| {
                 let mut results = Vec::new();
@@ -1313,10 +1327,15 @@ mod tests {
             .unwrap()
         };
         close(handle);
+        let log = stop_logging();
 
         assert_eq!(results, vec![0, 0], "extraction failed with {results:?}");
         assert_eq!(fs::read(dest.join("shorter.txt")).unwrap(), b"payload");
         assert_eq!(fs::read(dest.join("longer.txt")).unwrap(), b"new");
+        assert!(
+            log.contains("size mismatch"),
+            "log missing size-mismatch warning:\n{log}"
+        );
     }
 
     // --- strip_entry_rel_path tests ---
@@ -1394,15 +1413,9 @@ mod tests {
 
     /// ChangeVolProcW-like ANSI callback: redirect the stale base to the
     /// temporary directory while keeping the relative path TC appended.
-    unsafe extern "system" fn relocate_volume(arc_name: *mut u8, mode: i32) -> i32 {
-        if mode != PK_VOL_ASK {
-            return 0;
-        }
+    unsafe extern "system" fn relocate_volume(arc_name: *mut u8, _mode: i32) -> i32 {
         let asked = super::cstr(arc_name);
-        let root = match RELOCATED_ROOT.lock() {
-            Ok(root) => root.clone(),
-            Err(_) => return 0,
-        };
+        let root = RELOCATED_ROOT.lock().unwrap().clone();
         let tail = asked.strip_prefix(STALE_ROOT).unwrap_or(asked.as_str());
         super::copy_ansi(arc_name, MAX_PATH_ANSI, &format!("{root}{tail}"));
         1
@@ -1410,18 +1423,10 @@ mod tests {
 
     /// ChangeVol callback that mirrors `relocate_volume` while recording the
     /// exact path TC asked about, so the test can assert on it.
-    unsafe extern "system" fn capture_volume(arc_name: *mut u8, mode: i32) -> i32 {
-        if mode != PK_VOL_ASK {
-            return 0;
-        }
+    unsafe extern "system" fn capture_volume(arc_name: *mut u8, _mode: i32) -> i32 {
         let asked = super::cstr(arc_name);
-        if let Ok(mut log) = ASKED_SOURCE_PATHS.lock() {
-            log.push(asked.to_owned());
-        }
-        let root = match RELOCATED_ROOT.lock() {
-            Ok(root) => root.clone(),
-            Err(_) => return 0,
-        };
+        ASKED_SOURCE_PATHS.lock().unwrap().push(asked.clone());
+        let root = RELOCATED_ROOT.lock().unwrap().clone();
         let tail = asked.strip_prefix(STALE_ROOT).unwrap_or(asked.as_str());
         super::copy_ansi(arc_name, MAX_PATH_ANSI, &format!("{root}{tail}"));
         1
@@ -1984,5 +1989,1045 @@ mod tests {
             assert!(read_capped_line(&mut reader, &mut buf).unwrap());
             assert_eq!(buf, b"next");
         }
+    }
+
+    // --- reader plumbing ---
+
+    /// The handle reader implements both `Read` and `BufRead`; the line parser
+    /// uses `BufRead`, but both traits must work for both backends.
+    #[test]
+    fn test_catalog_reader_reads_from_the_real_backend() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        // Three lines: the two used for format validation stay pending, the
+        // rest is still available through the raw reader.
+        fs::write(
+            &archive_path,
+            "C:\\\r\nfile.txt\t5\t2024.1.15\t12:30:45\r\nremaining\r\n",
+        )
+        .unwrap();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let read = with_archive(handle, |ar| {
+            let mut buf = [0u8; 9];
+            let n = ar.reader.read(&mut buf).unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        })
+        .unwrap();
+        close(handle);
+
+        assert_eq!(read, "remaining");
+    }
+
+    #[test]
+    fn test_catalog_reader_reads_from_the_memory_backend() {
+        use std::io::Read;
+
+        let mem = MemFs::new();
+        let handle = open_mem_catalog(
+            &mem,
+            "C:\\\r\nfile.txt\t5\t2024.1.15\t12:30:45\r\nremaining\r\n",
+        );
+        let read = with_archive(handle, |ar| {
+            let mut buf = [0u8; 9];
+            let n = ar.reader.read(&mut buf).unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        })
+        .unwrap();
+        close(handle);
+
+        assert_eq!(read, "remaining");
+    }
+
+    /// Open an in-memory catalog with the given content.
+    fn open_mem_catalog(mem: &MemFs, content: &str) -> super::Handle {
+        mem.put_file("catalog.txt", content);
+        let mut open_result = 0;
+        let handle = open_mem(mem, "catalog.txt".to_string(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+        handle
+    }
+
+    #[test]
+    fn test_open_mem_reports_a_missing_file() {
+        let mem = MemFs::new();
+        let mut open_result = 0;
+        let handle = open_mem(&mem, "missing.txt".to_string(), &mut open_result);
+
+        assert_eq!(handle, 0);
+        assert_eq!(open_result, E_EOPEN);
+    }
+
+    #[test]
+    fn test_open_mem_reports_a_read_error_as_e_eread() {
+        let mem = MemFs::new();
+        mem.put_file(
+            "catalog.txt",
+            "C:\\\r\nfile.txt\t5\t2024.1.15\t12:30:45\r\n",
+        );
+        // The reader fails before the first byte, so format validation cannot
+        // even read the first line.
+        mem.fail_read_after(0);
+
+        let mut open_result = 0;
+        let handle = open_mem(&mem, "catalog.txt".to_string(), &mut open_result);
+
+        assert_eq!(handle, 0);
+        assert_eq!(open_result, E_EREAD);
+    }
+
+    #[test]
+    fn test_open_skips_leading_empty_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            "\r\n\r\nfile.txt\t5\t2024.1.15\t12:30:45\r\n",
+        )
+        .unwrap();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let entry = with_archive(handle, |ar| ar.next_entry().unwrap()).unwrap();
+        close(handle);
+
+        assert_eq!(entry.file_name, "file.txt");
+    }
+
+    #[test]
+    fn test_open_rejects_a_catalog_without_any_entry() {
+        // A single source-directory line has no entry line after it.
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(&archive_path, "C:\\\r\n").unwrap();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+
+        assert_eq!(handle, 0);
+        assert_eq!(open_result, E_UNKNOWN_FORMAT);
+    }
+
+    #[test]
+    #[serial]
+    fn test_open_logs_the_rejected_header_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(&archive_path, "C:\\\r\n").unwrap();
+        start_logging();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+
+        assert_eq!(handle, 0);
+        let log = stop_logging();
+        assert!(
+            log.contains("invalid format"),
+            "log missing format rejection:\n{log}"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_next_entry_logs_a_skipped_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            "C:\\\r\nfile.txt\t5\t2024.1.15\t12:30:45\r\nannotation\r\n",
+        )
+        .unwrap();
+        start_logging();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+        let entry = with_archive(handle, |ar| {
+            ar.next_entry().unwrap();
+            ar.next_entry()
+        })
+        .unwrap();
+        close(handle);
+
+        assert_eq!(entry.err(), Some(E_END_ARCHIVE));
+        let log = stop_logging();
+        assert!(
+            log.contains("skipping line without field separator"),
+            "log missing skipped-line warning:\n{log}"
+        );
+    }
+
+    /// Enable logging into `%TEMP%\diskdir.log` and clear the previous content.
+    /// Must be called with the serial test lock held.
+    fn start_logging() {
+        crate::logging::reset_for_test();
+        let _ = fs::remove_file(log_path());
+        std::env::set_var("DISKDIR_LOG", "1");
+        crate::logging::init();
+    }
+
+    /// Disable logging and return what was written. Must be called with the
+    /// serial test lock held.
+    fn stop_logging() -> String {
+        std::env::remove_var("DISKDIR_LOG");
+        crate::logging::reset_for_test();
+        fs::read_to_string(log_path()).unwrap_or_default()
+    }
+
+    fn log_path() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string()))
+            .join("diskdir.log")
+    }
+
+    #[test]
+    fn test_next_entry_reports_e_eread_for_an_oversized_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        // Two valid lines let the format validation pass, then a line beyond
+        // the parser cap appears while entries are read.
+        let mut content = String::from("C:\\\r\nfile.txt\t5\t2024.1.15\t12:30:45\r\n");
+        content.push_str(&"A".repeat(MAX_LINE_BYTES + 10));
+        content.push_str("\r\n");
+        fs::write(&archive_path, content).unwrap();
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let (first, second) = with_archive(handle, |ar| {
+            let first = ar.next_entry().unwrap();
+            let second = ar.next_entry().err();
+            (first, second)
+        })
+        .unwrap();
+        close(handle);
+
+        assert_eq!(first.file_name, "file.txt");
+        assert_eq!(second, Some(E_EREAD), "oversized line must report E_EREAD");
+    }
+
+    // --- invalid handles ---
+
+    #[test]
+    fn test_with_archive_rejects_non_positive_handles() {
+        assert!(with_archive(0, |_| ()).is_none());
+        assert!(with_archive(-1, |_| ()).is_none());
+    }
+
+    #[test]
+    #[serial]
+    fn test_close_ignores_invalid_and_already_closed_handles() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(&archive_path, "file.txt\t5\t2024.1.15\t12:30:45\r\n").unwrap();
+        start_logging();
+
+        close(0);
+        close(-1);
+
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+        close(handle);
+        // Closing twice must not panic; the second call only warns.
+        close(handle);
+
+        let log = stop_logging();
+        assert!(
+            log.contains("invalid or already closed handle"),
+            "log missing stale-handle warning:\n{log}"
+        );
+    }
+
+    // --- device paths ---
+
+    #[test]
+    fn test_strip_drive_device_paths() {
+        // "\\.\" is the device namespace, handled like "\\?\".
+        assert_eq!(strip_drive(r"\\.\C:\path"), r"\path");
+        assert_eq!(strip_drive(r"\\.\UNC\server\share\path"), r"\path");
+        assert_eq!(strip_drive(r"\\.\foo"), "foo");
+        // A "\\?\" prefix without a drive or UNC root is dropped as is.
+        assert_eq!(strip_drive(r"\\?\foo"), "foo");
+    }
+
+    // --- header filling for unknown and large sizes ---
+
+    #[test]
+    fn test_fill_header_ex_reports_unknown_and_wide_sizes() {
+        let mut header: HeaderDataEx = unsafe { std::mem::zeroed() };
+
+        let unknown = Entry {
+            file_name: "file.txt".to_string(),
+            is_dir: false,
+            size: None,
+            dos_time: -1,
+        };
+        unsafe { fill_header_ex(&mut header, "catalog.txt", &unknown) };
+        assert_eq!(
+            unsafe { std::ptr::addr_of!(header.unp_size).read_unaligned() },
+            -1
+        );
+        assert_eq!(
+            unsafe { std::ptr::addr_of!(header.unp_size_high).read_unaligned() },
+            -1
+        );
+
+        // 0x1_0000_0005: both words carry a part of the size.
+        let large = Entry {
+            file_name: "file.txt".to_string(),
+            is_dir: false,
+            size: Some(0x1_0000_0005),
+            dos_time: -1,
+        };
+        unsafe { fill_header_ex(&mut header, "catalog.txt", &large) };
+        assert_eq!(
+            unsafe { std::ptr::addr_of!(header.unp_size).read_unaligned() },
+            5
+        );
+        assert_eq!(
+            unsafe { std::ptr::addr_of!(header.unp_size_high).read_unaligned() },
+            1
+        );
+    }
+
+    // --- strip_entry_rel_path edge cases ---
+
+    #[test]
+    fn test_strip_entry_rel_path_rejects_a_split_inside_a_character() {
+        // "E:\Ж1.jpg" minus "Ж.jpg" would split the two-byte "Ж"; such a path
+        // cannot be a base directory.
+        assert_eq!(strip_entry_rel_path("E:\\Ж1.jpg", "Ж.jpg"), None);
+    }
+
+    #[test]
+    fn test_strip_entry_rel_path_normalizes_a_forward_slash_base() {
+        assert_eq!(
+            strip_entry_rel_path("E:/Photos/trip/1.jpg", "trip/1.jpg").as_deref(),
+            Some("E:/Photos/\\")
+        );
+    }
+
+    // --- process_file on the in-memory filesystem ---
+
+    #[test]
+    fn test_process_file_reports_a_read_error() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        // The source reader fails after four bytes.
+        mem.fail_read_after(4);
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EREAD);
+        assert!(mem.file("dest\\file.txt").is_none());
+    }
+
+    #[test]
+    fn test_process_file_retries_an_interrupted_read() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        mem.fail_read_interrupted_once();
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0, "an interrupted read must be retried");
+        assert_eq!(mem.file("dest\\file.txt").as_deref(), Some(&b"payload"[..]));
+    }
+
+    #[test]
+    fn test_process_file_reports_a_write_error() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        // Only three of the seven bytes can be written.
+        mem.fail_write_after(3);
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EWRITE);
+        assert!(mem.file("dest\\file.txt").is_none());
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_reports_a_temporary_file_error() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        mem.fail_temp();
+        start_logging();
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+        let log = stop_logging();
+
+        assert_eq!(result, E_ECREATE);
+        assert!(
+            log.contains("failed to create temporary file"),
+            "log missing temporary-file error:\n{log}"
+        );
+    }
+
+    #[test]
+    fn test_process_file_tests_a_directory_without_creating_it() {
+        let mem = MemFs::new();
+        let handle = open_mem_catalog(&mem, "root\\\r\nsub\\\t0\t2024.1.15\t12:30:45\r\n");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                // PK_TEST must not create anything on disk.
+                process_file(&mem, ar, PK_TEST, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0);
+        assert!(
+            mem.list_dir(std::path::Path::new("dest")).is_empty(),
+            "testing a directory must not create it"
+        );
+    }
+
+    #[test]
+    fn test_process_file_reports_a_rename_error() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        mem.fail_rename();
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EWRITE);
+    }
+
+    #[test]
+    fn test_process_file_accepts_a_destination_without_trailing_separator() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                // "dest" has no trailing separator: it must be added.
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0);
+        assert_eq!(mem.file("dest\\file.txt").as_deref(), Some(&b"payload"[..]));
+    }
+
+    /// Progress callbacks are invoked per chunk for entries with a known size.
+    static EXTRACT_PROGRESS: Mutex<(usize, usize)> = Mutex::new((0, 0));
+
+    unsafe extern "system" fn count_progress_ansi(_name: *mut u8, _size: i32) -> i32 {
+        EXTRACT_PROGRESS.lock().unwrap().0 += 1;
+        1
+    }
+
+    unsafe extern "system" fn count_progress_wide(_name: *mut u16, _size: i32) -> i32 {
+        EXTRACT_PROGRESS.lock().unwrap().1 += 1;
+        1
+    }
+
+    unsafe extern "system" fn cancel_extract(_name: *mut u8, _size: i32) -> i32 {
+        0
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_reports_progress_to_both_callbacks() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        *EXTRACT_PROGRESS.lock().unwrap() = (0, 0);
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_process_data(Some(count_progress_ansi));
+                ar.set_process_data_w(Some(count_progress_wide));
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0);
+        // The wide callback wins when both are registered.
+        let (ansi, wide) = *EXTRACT_PROGRESS.lock().unwrap();
+        assert_eq!(ansi, 0, "the ANSI callback must not be used");
+        assert!(wide > 0, "the wide callback must be used");
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_reports_progress_to_the_ansi_callback() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        *EXTRACT_PROGRESS.lock().unwrap() = (0, 0);
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_process_data(Some(count_progress_ansi));
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0);
+        let (ansi, wide) = *EXTRACT_PROGRESS.lock().unwrap();
+        assert!(ansi > 0, "the ANSI callback must be used");
+        assert_eq!(wide, 0);
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_cancel_removes_the_temporary_file() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_process_data(Some(cancel_extract));
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EABORTED);
+        assert!(mem.file("dest\\file.txt").is_none());
+        // The temporary file must be gone as well.
+        assert!(mem.list_dir(std::path::Path::new("dest")).is_empty());
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_logs_a_failed_file_time() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        mem.fail_set_dos_time();
+        start_logging();
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+        let log = stop_logging();
+
+        // A file time that cannot be set is not fatal: the file is extracted.
+        assert_eq!(result, 0);
+        assert_eq!(mem.file("dest\\file.txt").as_deref(), Some(&b"payload"[..]));
+        assert!(
+            log.contains("failed to set file time"),
+            "log missing file-time warning:\n{log}"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_logs_a_cleanup_failure_after_cancel() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t7\t2024.1.15\t12:30:45\r\n");
+        mem.fail_remove_file();
+        start_logging();
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_process_data(Some(cancel_extract));
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+        let log = stop_logging();
+
+        assert_eq!(result, E_EABORTED);
+        assert!(
+            log.contains("failed to delete temp file"),
+            "log missing cleanup warning:\n{log}"
+        );
+    }
+
+    /// An entry without a size cannot be compared against the copied length.
+    #[test]
+    fn test_process_file_accepts_an_entry_without_size() {
+        let mem = MemFs::new();
+        mem.put_file("root\\file.txt", b"payload");
+        let handle = open_mem_catalog(&mem, "root\\\r\nfile.txt\t\t2024.1.15\t12:30:45\r\n");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&mem, ar, PK_EXTRACT, Some("dest".to_string()), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0);
+        assert_eq!(mem.file("dest\\file.txt").as_deref(), Some(&b"payload"[..]));
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_reports_a_failing_directory_creation() {
+        // The destination is below a regular file, so no directory can be
+        // created for the entry.
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(&archive_path, "C:\\\r\nsub\\\t0\t2024.1.15\t12:30:45\r\n").unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+        start_logging();
+
+        let dest = format!("{}\\nested", blocker.display());
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(&RealFs, ar, PK_EXTRACT, Some(dest), None)
+            })
+            .unwrap()
+        };
+        close(handle);
+        let log = stop_logging();
+
+        assert_eq!(result, E_ECREATE);
+        assert!(
+            log.contains("failed to create directory"),
+            "log missing directory-creation error:\n{log}"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_process_file_reports_a_failing_target_directory_creation() {
+        // The parent directory of the target is a regular file.
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("file.txt"), b"payload").unwrap();
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"x").unwrap();
+
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!(
+                "{}\\{nl}file.txt\t7\t2024.1.15\t12:30:45{nl}",
+                src_dir.display(),
+                nl = "\r\n"
+            ),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+        start_logging();
+
+        // The target is "<blocker>\file.txt", whose parent is a file.
+        let dest = format!("{}\\", blocker.display());
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(
+                    &RealFs,
+                    ar,
+                    PK_EXTRACT,
+                    Some(dest),
+                    Some("file.txt".to_string()),
+                )
+            })
+            .unwrap()
+        };
+        close(handle);
+        let log = stop_logging();
+
+        assert_eq!(result, E_ECREATE);
+        assert!(
+            log.contains("failed to create directory"),
+            "log missing directory-creation error:\n{log}"
+        );
+    }
+
+    // --- volume change failures ---
+
+    /// Callback that keeps pointing at a path that does not exist.
+    unsafe extern "system" fn point_to_a_missing_volume(arc_name: *mut u8, _mode: i32) -> i32 {
+        super::copy_ansi(arc_name, MAX_PATH_ANSI, r"Z:\still-missing\1.jpg");
+        1
+    }
+
+    /// Callback that cancels the volume change.
+    unsafe extern "system" fn cancel_volume_change(_arc_name: *mut u8, _mode: i32) -> i32 {
+        0
+    }
+
+    /// Wide callback that cancels the volume change.
+    unsafe extern "system" fn cancel_volume_change_w(_arc_name: *mut u16, _mode: i32) -> i32 {
+        0
+    }
+
+    #[test]
+    #[serial(volume_callback)]
+    fn test_volume_change_gives_up_after_the_retry_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.1.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_change_vol(Some(point_to_a_missing_volume));
+                process_file(
+                    &RealFs,
+                    ar,
+                    PK_EXTRACT,
+                    Some(dir.path().join("out").to_string_lossy().into_owned()),
+                    None,
+                )
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EOPEN, "retries must stop with an open error");
+    }
+
+    #[test]
+    #[serial(volume_callback)]
+    fn test_volume_change_cancel_returns_an_open_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.1.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_change_vol(Some(cancel_volume_change));
+                process_file(
+                    &RealFs,
+                    ar,
+                    PK_EXTRACT,
+                    Some(dir.path().join("out").to_string_lossy().into_owned()),
+                    None,
+                )
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(
+            result, E_EOPEN,
+            "a cancelled volume change is an open error"
+        );
+    }
+
+    /// Without a registered callback a missing source is reported as an open
+    /// error, and the ANSI/wide paths must not invent a path.
+    #[test]
+    #[serial(volume_callback)]
+    fn test_missing_source_without_callback_is_an_open_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.1.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                process_file(
+                    &RealFs,
+                    ar,
+                    PK_EXTRACT,
+                    Some(dir.path().join("out").to_string_lossy().into_owned()),
+                    None,
+                )
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EOPEN);
+    }
+
+    /// Wide volume callback: the buffer carries UTF-16 and the returned path
+    /// replaces the stale base.
+    unsafe extern "system" fn relocate_volume_w(arc_name: *mut u16, _mode: i32) -> i32 {
+        let asked = super::wstr(arc_name);
+        let root = RELOCATED_ROOT.lock().unwrap().clone();
+        let tail = asked.strip_prefix(STALE_ROOT).unwrap_or(asked.as_str());
+        let new_path = super::wide(&format!("{root}{tail}"));
+        std::ptr::copy_nonoverlapping(new_path.as_ptr(), arc_name, new_path.len());
+        1
+    }
+
+    #[test]
+    #[serial(volume_callback)]
+    fn test_wide_volume_change_relocates_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("Photos");
+        fs::create_dir_all(photos.join("trip")).unwrap();
+        fs::write(photos.join("trip").join("1.jpg"), b"first").unwrap();
+
+        let mut relocated = photos.to_string_lossy().into_owned();
+        relocated.push('\\');
+        *RELOCATED_ROOT.lock().unwrap() = relocated.clone();
+
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.1.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let dest = dir.path().join("out");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let (result, src_dir) = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_change_vol_w(Some(relocate_volume_w));
+                let result = process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str), None);
+                (result, ar.src_dir.clone())
+            })
+            .unwrap()
+        };
+        close(handle);
+        *RELOCATED_ROOT.lock().unwrap() = String::new();
+
+        assert_eq!(result, 0, "extraction failed with {result}");
+        assert_eq!(src_dir, relocated);
+        assert_eq!(fs::read(dest.join("trip").join("1.jpg")).unwrap(), b"first");
+    }
+
+    #[test]
+    #[serial(volume_callback)]
+    fn test_wide_volume_change_cancel_returns_an_open_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.1.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let result = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_change_vol_w(Some(cancel_volume_change_w));
+                process_file(
+                    &RealFs,
+                    ar,
+                    PK_EXTRACT,
+                    Some(dir.path().join("out").to_string_lossy().into_owned()),
+                    None,
+                )
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, E_EOPEN);
+    }
+
+    /// A redirected path that does not end with the entry's relative path must
+    /// not replace the base directory; the mismatch is only logged.
+    #[test]
+    #[serial(volume_callback)]
+    #[serial]
+    fn test_volume_change_keeps_the_base_when_the_path_does_not_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let relocated = dir.path().join("relocated");
+        fs::create_dir_all(&relocated).unwrap();
+        fs::write(relocated.join("1.jpg"), b"first").unwrap();
+
+        let mut relocated_root = relocated.to_string_lossy().into_owned();
+        relocated_root.push('\\');
+        *RELOCATED_ROOT.lock().unwrap() = relocated_root.clone();
+
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{STALE_ROOT}\r\ntrip\\1.jpg\t5\t2024.1.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+        let mut open_result = 0;
+        let handle = open_real(
+            archive_path.to_string_lossy().into_owned(),
+            &mut open_result,
+        );
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        // The callback returns a path whose tail is just "1.jpg", not
+        // "trip\1.jpg", so it cannot be used as the new base directory.
+        start_logging();
+        let dest = dir.path().join("out");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let (result, src_dir) = unsafe {
+            with_archive(handle, |ar| {
+                ar.next_entry().unwrap();
+                ar.set_change_vol(Some(relocate_to_basename));
+                let result = process_file(&RealFs, ar, PK_EXTRACT, Some(dest_str), None);
+                (result, ar.src_dir.clone())
+            })
+            .unwrap()
+        };
+        close(handle);
+        let log = stop_logging();
+        *RELOCATED_ROOT.lock().unwrap() = String::new();
+
+        assert_eq!(result, 0, "extraction failed with {result}");
+        assert_eq!(
+            src_dir, STALE_ROOT,
+            "the base directory must stay unchanged"
+        );
+        assert!(
+            log.contains("does not end with relative path"),
+            "log missing base-directory warning:\n{log}"
+        );
+    }
+
+    /// Redirect the stale base to the relocation root while dropping the
+    /// directory part of the relative path.
+    unsafe extern "system" fn relocate_to_basename(arc_name: *mut u8, _mode: i32) -> i32 {
+        let asked = super::cstr(arc_name);
+        let root = RELOCATED_ROOT.lock().unwrap().clone();
+        let base = asked.rsplit('\\').next().unwrap_or(asked.as_str());
+        super::copy_ansi(arc_name, MAX_PATH_ANSI, &format!("{root}{base}"));
+        1
     }
 }

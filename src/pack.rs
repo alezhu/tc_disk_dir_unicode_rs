@@ -15,11 +15,17 @@ use crate::wcxhead::{
 use crate::{log_debug, log_err, log_warn};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
+/// Size of the write buffer in front of the archive file. Lines are written
+/// through it, so a single line longer than this is handed to the file
+/// directly.
+const WRITE_BUFFER_BYTES: usize = 8 * 1024;
+
 /// Internal state for streaming write with optional encoding switch.
 struct PackWriter<F: Fs> {
     /// Current temp file path.
     tmp_path: PathBuf,
-    /// Writer for the current file.
+    /// Writer for the current file; `None` once the writer was consumed by a
+    /// failed encoding switch.
     writer: Option<BufWriter<F::Writer>>,
     /// Current encoding mode: false = ANSI, true = UTF-8.
     utf8: bool,
@@ -29,7 +35,7 @@ impl<F: Fs> PackWriter<F> {
     /// Create a new writer in the specified encoding mode.
     fn new(fs: &F, target_dir: &Path, utf8: bool) -> io::Result<Self> {
         let (tmp_path, file) = fs.create_temp(target_dir, "pk")?;
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
         if utf8 {
             writer.write_all(&UTF8_BOM)?;
         }
@@ -48,9 +54,7 @@ impl<F: Fs> PackWriter<F> {
             return false;
         }
 
-        // Write the line in current encoding. A missing writer means a previous
-        // encoding switch failed; reporting success here would install a
-        // catalog that silently lost every line after the failure.
+        // Write the line in current encoding.
         let Some(w) = self.writer.as_mut() else {
             return false;
         };
@@ -74,11 +78,9 @@ impl<F: Fs> PackWriter<F> {
     /// - Re-read ANSI file line by line and rewrite in UTF-8
     /// - Continue writing new lines directly to UTF-8 file
     fn switch_to_utf8(&mut self, fs: &F) -> bool {
-        // Take the writer to close the ANSI file. A writer that is already gone
-        // belongs to a failed earlier switch, so there is nothing to convert.
-        let mut writer = match self.writer.take() {
-            Some(w) => w,
-            None => return false,
+        // Take the writer to close the ANSI file.
+        let Some(mut writer) = self.writer.take() else {
+            return false;
         };
         if writer.flush().is_err() {
             return false;
@@ -90,17 +92,19 @@ impl<F: Fs> PackWriter<F> {
 
         // Create new temp file for UTF-8 output.
         let target_dir = self.tmp_path.parent().unwrap_or(Path::new("."));
-        let (new_tmp_path, file) = match fs.create_temp(target_dir, "pk") {
+        let (new_tmp_path, mut file) = match fs.create_temp(target_dir, "pk") {
             Ok(p) => p,
             Err(_) => return false,
         };
 
-        // Write UTF-8 BOM.
-        let mut new_writer = BufWriter::new(file);
-        if new_writer.write_all(&UTF8_BOM).is_err() {
+        // Write UTF-8 BOM. The BOM is written through the unbuffered writer so
+        // that a failure is reported here instead of surfacing later as a
+        // missing BOM in an otherwise complete file.
+        if file.write_all(&UTF8_BOM).is_err() {
             let _ = fs.remove_file(&new_tmp_path);
             return false;
         }
+        let mut new_writer = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
 
         // Re-read ANSI file and rewrite in UTF-8.
         let mut reader = match fs.open_read(&ansi_path) {
@@ -254,26 +258,17 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
 
     // Determine initial encoding: check SrcPath and first item's formatted line.
     // This avoids the write-then-rewrite cycle when the very first line needs UTF-8.
-    let mut start_utf8 = false;
-    if !src.is_empty() && !ansi_representable(src) {
-        start_utf8 = true;
-    } else if !items.is_empty() {
-        // Peek at the first item to see if its formatted line would need UTF-8.
-        // We need to format it similarly to the main loop.
-        let first = &items[0];
-        let mut rel = first.clone();
+    let mut start_utf8 = !src.is_empty() && !ansi_representable(src);
+    if !start_utf8 {
+        // Peek at the first item to see if its formatted line would need
+        // UTF-8. The metadata is not known yet, so only the name part is
+        // checked - it is the likely source of non-ANSI characters.
+        let mut rel = items[0].clone();
         if rel.ends_with('\\') {
             rel.pop();
         }
-        let _is_dir = false; // we don't have metadata yet, but directories get trailing \\
-                             // The formatted line includes: escaped_name\tsize\tdate\ttime
-                             // Since we don't have metadata yet, just check the name part (most likely source of non-ANSI).
-        let rel_escaped = escape_filename(&rel);
-        // Construct a sample line with placeholder metadata to check encoding.
-        let sample_line = format!("{}\t0\t1980.1.1\t0:0.0", rel_escaped);
-        if !ansi_representable(&sample_line) {
-            start_utf8 = true;
-        }
+        let sample_line = format!("{}\t0\t1980.1.1\t0:0.0", escape_filename(&rel));
+        start_utf8 = !ansi_representable(&sample_line);
     }
 
     // Streaming writer: starts in ANSI (default) or UTF-8, switches to UTF-8 with BOM on first non-ANSI line.
@@ -445,6 +440,7 @@ mod tests {
     use crate::wcxhead::{E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES};
     use serial_test::serial;
     use std::path::Path;
+    use std::sync::Mutex;
 
     /// The ANSI file written before the switch is not UTF-8: its bytes must be
     /// decoded through the system code page, otherwise re-reading a name like
@@ -632,6 +628,16 @@ mod tests {
     #[test]
     #[serial]
     fn test_pack_files_temp_creation_fails() {
+        use crate::logging::{init, reset_for_test};
+
+        reset_for_test();
+        let log_path =
+            std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string()))
+                .join("diskdir.log");
+        let _ = std::fs::remove_file(&log_path);
+        std::env::set_var("DISKDIR_LOG", "1");
+        init();
+
         let fs = MemFs::new();
         let dir = Path::new("root");
         fs.create_dir_all(dir).unwrap();
@@ -647,6 +653,15 @@ mod tests {
         // Nothing created
         assert!(fs.file(Path::new("catalog.txt")).is_none());
         assert_no_temp_files(&fs, dir);
+
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            log.contains("failed to create temporary archive"),
+            "log missing temporary-archive error:\n{log}"
+        );
+
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
     }
 
     /// Progress callback that always returns 0 (cancel).
@@ -865,9 +880,251 @@ mod tests {
         assert!(fs.file(Path::new("catalog.txt")).is_none());
     }
 
-    /// A failed encoding switch consumes the writer. Writing after that used to
-    /// report success without writing anything, so `pack_files` installed a
-    /// catalog that had silently lost every remaining line.
+    // --- encoding selection ---
+
+    /// A source path that the ANSI code page cannot represent must select
+    /// UTF-8 from the first line on, without a rewrite cycle.
+    #[test]
+    #[serial]
+    fn test_pack_files_starts_in_utf8_for_a_non_ansi_source_path() {
+        let fs = MemFs::new();
+        let src = "😀\\";
+        fs.put_file("😀\\file.txt", b"content");
+
+        let items = vec!["file.txt".to_string()];
+        let result = pack_files(&fs, "catalog.txt", src, &items);
+        assert_eq!(result, 0);
+
+        let content = fs.file(Path::new("catalog.txt")).unwrap();
+        assert!(content.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let text = String::from_utf8(content[3..].to_vec()).unwrap();
+        assert!(
+            text.starts_with("😀\\\r\nfile.txt\t7\t"),
+            "unexpected catalog content: {text:?}"
+        );
+    }
+
+    /// Total Commander always sends a trailing backslash, but a malformed call
+    /// must not lose the separator between the base directory and the entry.
+    #[test]
+    #[serial]
+    fn test_pack_files_adds_a_missing_trailing_separator_to_the_source_path() {
+        let fs = MemFs::new();
+        fs.put_file("root\\file.txt", b"content");
+
+        let items = vec!["file.txt".to_string()];
+        let result = pack_files(&fs, "catalog.txt", "root", &items);
+        assert_eq!(result, 0);
+
+        let content = String::from_utf8(fs.file(Path::new("catalog.txt")).unwrap()).unwrap();
+        assert!(
+            content.starts_with("root\\\r\n"),
+            "source line must end with a separator, got {content:?}"
+        );
+    }
+
+    /// With an empty SrcPath the entries keep their full relative path instead
+    /// of being reduced to the basenames of the last directory record.
+    #[test]
+    #[serial]
+    fn test_pack_files_keeps_full_relative_path_with_empty_source() {
+        let fs = MemFs::new();
+        fs.put_file("sub\\file.txt", b"content");
+
+        let items = vec!["sub\\file.txt".to_string()];
+        let result = pack_files(&fs, "catalog.txt", "", &items);
+        assert_eq!(result, 0);
+
+        let content = String::from_utf8(fs.file(Path::new("catalog.txt")).unwrap()).unwrap();
+        assert!(
+            content.starts_with("sub\\file.txt\t"),
+            "empty SrcPath must keep the full relative path, got {content:?}"
+        );
+    }
+
+    /// A write error on the source-directory line must be reported as E_EWRITE
+    /// and must not leave a temporary archive behind.
+    #[test]
+    #[serial]
+    fn test_pack_files_source_line_write_error() {
+        use super::WRITE_BUFFER_BYTES;
+
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+
+        // A source path longer than the write buffer makes the very first
+        // write reach the file directly, so the injected error hits the source
+        // line instead of a later flush.
+        let src = format!(
+            "{}{}",
+            dir.to_string_lossy(),
+            "a".repeat(WRITE_BUFFER_BYTES)
+        );
+        fs.fail_write_after(0);
+        let result = pack_files(&fs, "catalog.txt", &src, &["file.txt".to_string()]);
+        assert_eq!(result, E_EWRITE);
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+        assert_no_temp_files(&fs, Path::new("."));
+    }
+
+    /// After a cancel the remaining items must not be packed at all.
+    #[test]
+    #[serial]
+    fn test_pack_files_cancel_stops_before_the_next_item() {
+        set_process_data(None);
+        set_process_data_w(None);
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("first.txt"), b"content");
+        fs.put_file(dir.join("second.txt"), b"content");
+
+        let items = vec!["first.txt".to_string(), "second.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+
+        set_process_data(Some(cancel_progress_ansi));
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        set_process_data(None);
+
+        assert_eq!(result, E_EABORTED);
+        assert!(fs.file(Path::new("catalog.txt")).is_none());
+    }
+
+    /// A modification time that cannot be converted must fall back to the
+    /// earliest date DOS time can represent instead of failing the whole run.
+    #[test]
+    #[serial]
+    fn test_pack_files_falls_back_to_1980_on_unconvertible_time() {
+        use crate::logging::{init, reset_for_test};
+
+        std::env::set_var("DISKDIR_LOG", "1");
+        reset_for_test();
+        init();
+
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        fs.put_file(dir.join("file.txt"), b"content");
+        // A FILETIME outside the representable range makes the local-time
+        // conversion fail.
+        fs.override_metadata_time(u64::MAX);
+
+        let items = vec!["file.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, 0);
+
+        let content = String::from_utf8(fs.file(Path::new("catalog.txt")).unwrap()).unwrap();
+        assert!(
+            content.contains("1980.1.1"),
+            "fallback date missing, got {content:?}"
+        );
+
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+    }
+
+    /// Cleanup failures after a write error are logged and do not change the
+    /// reported error code.
+    #[test]
+    #[serial]
+    fn test_pack_files_cleanup_failure_is_logged() {
+        use crate::logging::{init, reset_for_test};
+
+        reset_for_test();
+        let log_path =
+            std::path::PathBuf::from(std::env::var("TEMP").unwrap_or_else(|_| ".".to_string()))
+                .join("diskdir.log");
+        let _ = std::fs::remove_file(&log_path);
+        std::env::set_var("DISKDIR_LOG", "1");
+        init();
+
+        let fs = MemFs::new();
+        let dir = Path::new("root");
+        fs.create_dir_all(dir).unwrap();
+        // Every item is unavailable, so the temporary archive is discarded.
+        fs.fail_remove_file();
+        let items = vec!["missing.txt".to_string()];
+        let src = format!("{}\\", dir.to_string_lossy());
+        let result = pack_files(&fs, "catalog.txt", &src, &items);
+        assert_eq!(result, E_NO_FILES);
+
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            log.contains("failed to delete temporary archive"),
+            "log missing cleanup warning:\n{log}"
+        );
+
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+    }
+
+    // --- progress callback state ---
+
+    /// Poison one of the packer callback mutexes so that later locks have to
+    /// recover from the poison.
+    fn poison(counter: &'static Mutex<Option<super::ProcessDataProc>>) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = counter.lock().unwrap();
+            panic!("poison the callback mutex");
+        }));
+        assert!(result.is_err(), "the helper must have panicked");
+    }
+
+    #[test]
+    #[serial]
+    fn test_packer_callback_state_recovers_from_poisoned_mutexes() {
+        poison(&super::PACKER_PROCESS_DATA);
+        poison_wide(&super::PACKER_PROCESS_DATA_W);
+
+        // Installing a callback must still work.
+        set_process_data(Some(cancel_progress_ansi));
+        set_process_data_w(Some(cancel_progress_wide));
+        // And so must reading it back.
+        assert!(!super::progress("name", 1));
+        set_process_data(None);
+        set_process_data_w(None);
+        assert!(super::progress("name", 1));
+    }
+
+    fn poison_wide(counter: &'static Mutex<Option<super::ProcessDataProcW>>) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = counter.lock().unwrap();
+            panic!("poison the callback mutex");
+        }));
+        assert!(result.is_err(), "the helper must have panicked");
+    }
+
+    // --- write_line ---
+
+    /// Only the CRLF overflows the buffer: the failure is reported by the
+    /// terminator write, not by the line write.
+    #[test]
+    fn test_write_line_reports_terminator_failures() {
+        use super::{PackWriter, WRITE_BUFFER_BYTES};
+
+        let dir = Path::new("root");
+        let fs = MemFs::new();
+        fs.create_dir_all(dir).unwrap();
+        fs.fail_write_after(100);
+        let mut writer = PackWriter::new(&fs, dir, false).unwrap();
+        // The line, its CRLF and one more byte fit into the buffer, so the
+        // line itself stays buffered and the next CRLF is what overflows.
+        assert!(
+            writer.write_line(&fs, &"a".repeat(WRITE_BUFFER_BYTES - 3)),
+            "the line must fit into the buffer"
+        );
+        // The next line fills the buffer and the CRLF then overflows it.
+        assert!(
+            !writer.write_line(&fs, "b"),
+            "a failing terminator write must be reported"
+        );
+    }
+
+    /// A failed encoding switch consumes the writer; any later write must be
+    /// reported as a failure instead of panicking on a missing writer.
     #[test]
     fn test_write_line_after_a_failed_switch_is_a_failure() {
         use super::PackWriter;
@@ -893,6 +1150,48 @@ mod tests {
         assert!(
             !writer.write_line(&fs, "plain.txt"),
             "writing without a writer must fail"
+        );
+        // Finalizing such a writer still reports the temp path for cleanup.
+        assert!(writer.finalize().is_some());
+    }
+
+    /// The UTF-8 BOM write itself can fail; the half-written temporary file
+    /// must then be removed.
+    #[test]
+    fn test_switch_fails_when_the_bom_cannot_be_written() {
+        use super::PackWriter;
+
+        let dir = Path::new("root");
+        let fs = MemFs::new();
+        fs.create_dir_all(dir).unwrap();
+        let mut writer = PackWriter::new(&fs, dir, false).unwrap();
+
+        // Nothing was buffered yet, so flushing the ANSI file succeeds; the
+        // new file then rejects the BOM write.
+        fs.fail_write_after(0);
+        assert!(
+            !writer.write_line(&fs, "😀.txt"),
+            "a failing BOM write must be reported"
+        );
+        // The ANSI temp file is still the current one and must be reusable.
+        assert!(writer.finalize().is_some());
+    }
+
+    /// The ANSI temporary file cannot be re-read for recoding.
+    #[test]
+    fn test_switch_fails_when_the_ansi_file_cannot_be_read() {
+        use super::PackWriter;
+
+        let dir = Path::new("root");
+        let fs = MemFs::new();
+        fs.create_dir_all(dir).unwrap();
+        let mut writer = PackWriter::new(&fs, dir, false).unwrap();
+        assert!(writer.write_line(&fs, "ansi.txt"));
+
+        fs.fail_open_read();
+        assert!(
+            !writer.write_line(&fs, "😀.txt"),
+            "an unreadable ANSI file must be reported"
         );
     }
 }

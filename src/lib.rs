@@ -146,6 +146,11 @@ mod integration_tests {
         assert!(content.contains("open:"), "Log missing open entries");
     }
 
+    /// Base path with a trailing separator, in the form Total Commander passes.
+    fn base_dir(path: &std::path::Path) -> String {
+        format!("{}\\", path.display())
+    }
+
     #[test]
     #[serial]
     fn test_pack_with_logging() {
@@ -167,10 +172,7 @@ mod integration_tests {
             "file2.txt".to_string(),
         ];
         // Ensure src_dir ends with backslash for proper path concatenation in pack_files
-        let mut src_dir_str = src_dir.to_string_lossy().to_string();
-        if !src_dir_str.ends_with('\\') {
-            src_dir_str.push('\\');
-        }
+        let src_dir_str = base_dir(&src_dir);
 
         // Initialize logger
         init();
@@ -236,9 +238,7 @@ mod integration_tests {
                 ansi_representable(name) && string_to_ansi(name).iter().any(|&b| b >= 0x80)
             });
         let mut items = Vec::new();
-        if let Some(anchor) = anchor {
-            items.push(anchor.to_string());
-        }
+        items.extend(anchor.map(str::to_owned));
         items.push("Привет.txt".to_string());
         items.push("😀.txt".to_string());
         for item in &items {
@@ -306,12 +306,10 @@ mod integration_tests {
     static PROGRESS_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
     unsafe extern "system" fn record_progress(name: *mut u8, _size: i32) -> i32 {
-        if !name.is_null() {
-            PROGRESS_NAMES
-                .lock()
-                .unwrap()
-                .push(crate::encoding::cstr(name));
-        }
+        PROGRESS_NAMES
+            .lock()
+            .unwrap()
+            .push(crate::encoding::cstr(name));
         1
     }
 
@@ -329,10 +327,7 @@ mod integration_tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("file.txt"), b"data").unwrap();
 
-        let mut src_dir_str = src_dir.to_string_lossy().to_string();
-        if !src_dir_str.ends_with('\\') {
-            src_dir_str.push('\\');
-        }
+        let src_dir_str = base_dir(&src_dir);
         let packed_file = temp_dir.path().join("packed.txt");
         let items = vec!["sub\\".to_string(), "sub\\file.txt".to_string()];
 
@@ -753,9 +748,12 @@ mod integration_tests {
         // Verify log contains encoding warnings
         assert!(content.contains("WARN"), "Log missing WARN entry");
         assert!(
-            content.contains("could not be represented in ANSI")
-                || content.contains("non-ANSI characters"),
-            "Log missing ANSI representation warning"
+            content.contains("could not be represented in ANSI"),
+            "Log missing replacement warning"
+        );
+        assert!(
+            content.contains("non-ANSI characters"),
+            "Log missing non-ANSI detection entry"
         );
     }
 }

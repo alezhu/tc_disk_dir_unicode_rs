@@ -25,21 +25,35 @@ static NAME_COUNTER: AtomicU32 = AtomicU32::new(0);
 /// `MAX_PATH`; [`crate::fs::RealFs`] converts it before calling this function.
 /// Drop the returned handle before renaming the file.
 pub(crate) fn create_unique_temp(dir: &Path, prefix: &str) -> io::Result<(String, File)> {
+    create_unique_temp_with(dir, prefix, current_seed(), &NAME_COUNTER)
+}
+
+/// Time plus the process-wide counter gives a different seed to every call
+/// and to every process that writes into the same directory.
+fn current_seed() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u32)
+        .unwrap_or(0)
+        ^ std::process::id()
+}
+
+/// Implementation of [`create_unique_temp`] with an explicit seed and counter,
+/// so the collision handling can be tested deterministically.
+fn create_unique_temp_with(
+    dir: &Path,
+    prefix: &str,
+    seed: u32,
+    counter: &AtomicU32,
+) -> io::Result<(String, File)> {
     let prefix: String = prefix
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .take(3)
         .collect();
-    // Time plus the process-wide counter gives a different seed to every call
-    // and to every process that writes into the same directory.
-    let seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u32)
-        .unwrap_or(0)
-        ^ std::process::id();
 
     for attempt in 0..MAX_NAME_ATTEMPTS {
-        let n = NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let n = counter.fetch_add(1, Ordering::Relaxed);
         let name = format!(
             "{}{:08x}.tmp",
             prefix,
@@ -60,9 +74,10 @@ pub(crate) fn create_unique_temp(dir: &Path, prefix: &str) -> io::Result<(String
 
 #[cfg(test)]
 mod tests {
-    use super::create_unique_temp;
+    use super::{create_unique_temp, create_unique_temp_with, MAX_NAME_ATTEMPTS};
     use crate::fs::{Fs, RealFs};
     use std::fs;
+    use std::sync::atomic::AtomicU32;
 
     #[test]
     fn creates_distinct_files_in_directory() {
@@ -100,5 +115,75 @@ mod tests {
             path.display()
         );
         assert!(!RealFs.metadata(&path).unwrap().is_dir);
+    }
+
+    #[test]
+    fn prefix_is_reduced_to_alphanumerics() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = create_unique_temp(dir.path(), "u-c!x").unwrap();
+        drop(file);
+
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.starts_with("ucx"),
+            "prefix must keep only alphanumerics: {name}"
+        );
+    }
+
+    #[test]
+    fn reports_a_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-dir");
+        let err = create_unique_temp(&missing, "uc")
+            .expect_err("creating a temporary file in a missing directory must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// An existing file with the generated name is skipped and the next name is
+    /// tried, without touching the existing file.
+    #[test]
+    fn skips_an_existing_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = 0x1234_5678u32;
+        let counter = AtomicU32::new(0);
+
+        // The first attempt uses `seed + 0 + 0`.
+        let occupied = dir.path().join(format!("uc{seed:08x}.tmp"));
+        fs::write(&occupied, b"occupied").unwrap();
+
+        let (path, file) = create_unique_temp_with(dir.path(), "uc", seed, &counter).unwrap();
+        drop(file);
+
+        assert_ne!(
+            std::path::Path::new(&path),
+            occupied.as_path(),
+            "the occupied name must be skipped"
+        );
+        assert_eq!(fs::read(&occupied).unwrap(), b"occupied");
+    }
+
+    /// A directory where every candidate name is taken reports a clear error
+    /// instead of looping forever.
+    #[test]
+    fn reports_exhausted_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = 0x0BAD_F00Du32;
+        let counter = AtomicU32::new(0);
+
+        // Attempt `i` uses `seed + i + i`, because the counter advances by one
+        // per attempt.
+        for attempt in 0..MAX_NAME_ATTEMPTS {
+            let name = format!("uc{:08x}.tmp", seed.wrapping_add(attempt * 2));
+            fs::write(dir.path().join(name), b"occupied").unwrap();
+        }
+
+        let err = create_unique_temp_with(dir.path(), "uc", seed, &counter)
+            .expect_err("all candidate names are taken");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(err.to_string(), "no free temporary file name");
     }
 }
