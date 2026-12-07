@@ -1,0 +1,3 @@
+[submodule "WCX-SDK"]
+	path = WCX-SDK
+	url = https://github.com/ghisler/WCX-SDK.git
