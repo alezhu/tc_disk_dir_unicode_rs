@@ -1727,4 +1727,33 @@ mod tests {
         assert!(read_capped_line(&mut reader, &mut buf).unwrap());
         assert_eq!(buf.len(), MAX_LINE_BYTES);
     }
+
+    #[test]
+    fn test_read_capped_line_limit_is_exact() {
+        // The limit applies to the line bytes alone, so a CR/LF terminator must
+        // not shrink the accepted maximum: the check runs after the terminator
+        // is stripped, which makes the boundary exact for every terminator.
+        for terminator in [b"\r\n".as_slice(), b"\n".as_slice()] {
+            let mut buf = Vec::new();
+
+            // A maximal line is accepted for both terminators.
+            let mut data = vec![b'A'; MAX_LINE_BYTES];
+            data.extend_from_slice(terminator);
+            let mut reader = std::io::BufReader::new(&data[..]);
+            assert!(read_capped_line(&mut reader, &mut buf).unwrap());
+            assert_eq!(buf.len(), MAX_LINE_BYTES);
+
+            // One byte over the limit is rejected, even though the terminator
+            // still fits into the read budget, and parsing resyncs afterwards.
+            let mut data = vec![b'A'; MAX_LINE_BYTES + 1];
+            data.extend_from_slice(terminator);
+            data.extend_from_slice(b"next\r\n");
+            let mut reader = std::io::BufReader::new(&data[..]);
+            let err = read_capped_line(&mut reader, &mut buf).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+            assert!(read_capped_line(&mut reader, &mut buf).unwrap());
+            assert_eq!(buf, b"next");
+        }
+    }
 }
