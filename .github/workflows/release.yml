@@ -16,10 +16,14 @@ jobs:
     name: Test and Clippy
     uses: ./.github/workflows/ci.yml
 
+  commit-messages:
+    name: Commit messages
+    uses: ./.github/workflows/commit-messages.yml
+
   build-and-release:
     name: Build and Release
     runs-on: windows-latest
-    needs: check
+    needs: [check, commit-messages]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

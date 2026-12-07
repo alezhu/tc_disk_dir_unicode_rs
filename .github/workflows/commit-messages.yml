@@ -1,0 +1,64 @@
+name: Commit messages
+
+# Commit messages are checked independently of the file paths, so this workflow
+# deliberately has no `paths` filter: a docs-only commit must be checked too.
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '**'
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  attribution:
+    name: Reject tool attribution trailers
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check commit messages
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          set -u
+          zero=0000000000000000000000000000000000000000
+          base="${BASE_SHA:-}"
+          head="${HEAD_SHA:-}"
+
+          # A new branch or a tag push reports a zero (or empty) base: fall back
+          # to the root commit, which checks the whole history reachable from head.
+          if [ -z "$head" ] || [ "$head" = "$zero" ]; then
+            head=HEAD
+          fi
+          if [ -z "$base" ] || [ "$base" = "$zero" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base=$(git rev-list --max-parents=0 "$head" | tail -n 1)
+          fi
+
+          echo "Checking commits in $base..$head"
+          failed=0
+          checked=0
+          for commit in $(git rev-list "$base..$head"); do
+            checked=$((checked + 1))
+            message="$RUNNER_TEMP/commit-message.txt"
+            git log -1 --format=%B "$commit" > "$message"
+            # The hook is invoked through sh so the checkout's exec bit does not matter.
+            if ! sh .githooks/commit-msg "$message"; then
+              echo "::error::Commit $(git rev-parse --short "$commit") has a tool attribution trailer: $(git log -1 --format=%s "$commit")"
+              failed=1
+            fi
+          done
+
+          echo "Checked $checked commit(s)."
+          exit $failed
