@@ -2,13 +2,14 @@
 //! and UTF-16, plus reading C-strings and lists exchanged
 //! with Total Commander.
 
-use std::ffi::{c_char, CStr};
 use std::ptr::{null, null_mut};
 use std::slice;
 
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, WideCharToMultiByte, CP_ACP, MB_ERR_INVALID_CHARS};
 
 use crate::{log_debug, log_warn};
+
+const MAX_MARSHAL_STRING_BYTES: usize = 1024 * 1024;
 
 /// ANSI bytes -> string (via system code page).
 pub(crate) fn ansi_to_string(b: &[u8]) -> String {
@@ -99,12 +100,16 @@ pub(crate) fn ansi_representable(s: &str) -> bool {
 }
 
 pub(crate) unsafe fn cstr(p: *const u8) -> String {
-    ansi_to_string(CStr::from_ptr(p as *const c_char).to_bytes())
+    let mut n = 0usize;
+    while n < MAX_MARSHAL_STRING_BYTES && *p.add(n) != 0 {
+        n += 1;
+    }
+    ansi_to_string(slice::from_raw_parts(p, n))
 }
 
 pub(crate) unsafe fn wstr(p: *const u16) -> String {
     let mut n = 0;
-    while *p.add(n) != 0 {
+    while n < MAX_MARSHAL_STRING_BYTES / 2 && *p.add(n) != 0 {
         n += 1;
     }
     String::from_utf16_lossy(slice::from_raw_parts(p, n))
@@ -125,9 +130,15 @@ pub(crate) unsafe fn ansi_list(mut p: *const u8) -> Vec<String> {
         return v;
     }
     while *p != 0 {
-        let item = CStr::from_ptr(p as *const c_char);
-        v.push(ansi_to_string(item.to_bytes()));
-        p = p.add(item.to_bytes().len() + 1);
+        let mut n = 0usize;
+        while n < MAX_MARSHAL_STRING_BYTES && *p.add(n) != 0 {
+            n += 1;
+        }
+        if n == MAX_MARSHAL_STRING_BYTES {
+            break;
+        }
+        v.push(ansi_to_string(slice::from_raw_parts(p, n)));
+        p = p.add(n + 1);
     }
     v
 }
@@ -140,8 +151,11 @@ pub(crate) unsafe fn wide_list(mut p: *const u16) -> Vec<String> {
     }
     while *p != 0 {
         let mut n = 0;
-        while *p.add(n) != 0 {
+        while n < MAX_MARSHAL_STRING_BYTES / 2 && *p.add(n) != 0 {
             n += 1;
+        }
+        if n == MAX_MARSHAL_STRING_BYTES / 2 {
+            break;
         }
         v.push(String::from_utf16_lossy(slice::from_raw_parts(p, n)));
         p = p.add(n + 1);
