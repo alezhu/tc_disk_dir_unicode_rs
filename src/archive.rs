@@ -1284,12 +1284,9 @@ mod tests {
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         // A panic while the per-archive guard is held poisons the mutex.
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         let panicked = std::panic::catch_unwind(|| {
             with_archive(handle, |_| panic!("simulated failure"));
         });
-        std::panic::set_hook(hook);
         assert!(panicked.is_err(), "the closure must have panicked");
 
         // The handle must stay usable instead of reporting E_BAD_ARCHIVE forever.

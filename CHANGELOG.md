@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Internal: introduced a filesystem abstraction for file operations; catalog packing, opening and extraction use it, and unit tests can use an in-memory filesystem with injectable I/O failures (no user-visible change).
+- Internal: removed empty `.cargo/config.toml` file.
+- Internal: simplified `test_with_archive_recovers_poisoned_mutex` by removing manual panic hook manipulation (cargo hides panic output in passing tests by default).
 
 ### Fixed
 
