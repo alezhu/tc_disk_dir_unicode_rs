@@ -585,6 +585,44 @@ mod integration_tests {
         println!("Verified: no log file created when logging disabled");
     }
 
+    /// Regression test: concurrent callers must not initialize the logger twice.
+    /// A plain check-then-set on the `INIT_DONE` flag let several threads pass
+    /// the check together and append the session marker once each.
+    #[test]
+    #[serial]
+    fn test_concurrent_init_writes_session_marker_once() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        reset_for_test();
+        std::env::set_var("DISKDIR_LOG", "1");
+        clear_log();
+
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    init();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let content = read_log();
+        let markers = content
+            .matches("=== Diskdir plugin session started at")
+            .count();
+        assert_eq!(
+            markers, 1,
+            "session marker written {markers} times, log:\n{content}"
+        );
+    }
+
     #[test]
     #[serial]
     fn test_error_logging() {

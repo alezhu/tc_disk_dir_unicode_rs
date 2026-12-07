@@ -44,10 +44,26 @@ struct Logger {
 }
 
 /// Initialize the logger if `DISKDIR_LOG` env var is set.
-/// Idempotent: safe to call multiple times (only first call initializes).
+///
+/// Idempotent and safe to call from several threads at once: the first caller
+/// initializes while holding the logger mutex, the others wait for it and then
+/// return. The session marker is therefore written exactly once, and a log line
+/// emitted during initialization waits for the logger instead of being dropped.
 pub(crate) fn init() {
-    // Fast path: already initialized
-    if INIT_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+    // Fast path: already initialized.
+    if INIT_DONE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+
+    // The logger mutex is the serialization point: whoever takes it first
+    // initializes, everyone else re-checks the flag under the lock. A plain
+    // check-then-set on INIT_DONE would let concurrent callers initialize
+    // twice and append the session marker more than once.
+    let mut logger = LOGGER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if INIT_DONE.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
 
@@ -57,41 +73,33 @@ pub(crate) fn init() {
 
     LOGGING_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 
-    if !enabled {
-        // Mark as done even when disabled to avoid re-checking env var
-        INIT_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
-        return;
-    }
-
-    let log_path = log_file_path();
-    match OpenOptions::new().create(true).append(true).open(&log_path) {
-        Ok(file) => {
-            let mut logger = LOGGER
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            *logger = Some(Logger { file });
-            // Write session start marker (only once)
-            if let Some(l) = logger.as_mut() {
-                let _ = writeln!(
-                    l.file,
-                    "=== Diskdir plugin session started at {} ===",
-                    timestamp()
+    if enabled {
+        let log_path = log_file_path();
+        match OpenOptions::new().create(true).append(true).open(&log_path) {
+            Ok(file) => {
+                *logger = Some(Logger { file });
+                // Write session start marker (only once)
+                if let Some(l) = logger.as_mut() {
+                    let _ = writeln!(
+                        l.file,
+                        "=== Diskdir plugin session started at {} ===",
+                        timestamp()
+                    );
+                    let _ = l.file.flush();
+                }
+            }
+            Err(e) => {
+                // Silently fail — logging is best-effort
+                eprintln!(
+                    "diskdir: failed to open log file {}: {}",
+                    log_path.display(),
+                    e
                 );
-                let _ = l.file.flush();
             }
         }
-        Err(e) => {
-            // Silently fail — logging is best-effort
-            eprintln!(
-                "diskdir: failed to open log file {}: {}",
-                log_path.display(),
-                e
-            );
-        }
     }
 
-    INIT_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+    INIT_DONE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Reset logger state for testing.

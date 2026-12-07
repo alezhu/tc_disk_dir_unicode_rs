@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Internal: failures of the Windows time zone API during file time conversion are now reported as errors instead of being silently ignored.
 - Internal: strings received from Total Commander are read with a fixed length limit, so a missing text terminator can no longer cause an unbounded scan.
+- Internal: diagnostic logging is initialized exactly once even when several threads call the entry points at the same time, so the log no longer receives a duplicate session marker.
 
 - Internal: introduced a filesystem abstraction for file operations; catalog packing, opening and extraction use it, and unit tests can use an in-memory filesystem with injectable I/O failures (no user-visible change).
 - Internal: removed empty `.cargo/config.toml` file.
