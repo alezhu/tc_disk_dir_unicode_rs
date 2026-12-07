@@ -83,6 +83,8 @@ impl<F: Fs> PackWriter<F> {
             return false;
         };
         if writer.flush().is_err() {
+            drop(writer);
+            let _ = fs.remove_file(&self.tmp_path);
             return false;
         }
         drop(writer); // close the ANSI file
@@ -94,7 +96,10 @@ impl<F: Fs> PackWriter<F> {
         let target_dir = self.tmp_path.parent().unwrap_or(Path::new("."));
         let (new_tmp_path, mut file) = match fs.create_temp(target_dir, "pk") {
             Ok(p) => p,
-            Err(_) => return false,
+            Err(_) => {
+                let _ = fs.remove_file(&ansi_path);
+                return false;
+            }
         };
 
         // Write UTF-8 BOM. The BOM is written through the unbuffered writer so
@@ -102,6 +107,7 @@ impl<F: Fs> PackWriter<F> {
         // missing BOM in an otherwise complete file.
         if file.write_all(&UTF8_BOM).is_err() {
             let _ = fs.remove_file(&new_tmp_path);
+            let _ = fs.remove_file(&ansi_path);
             return false;
         }
         let mut new_writer = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
@@ -111,11 +117,13 @@ impl<F: Fs> PackWriter<F> {
             Ok(r) => r,
             Err(_) => {
                 let _ = fs.remove_file(&new_tmp_path);
+                let _ = fs.remove_file(&ansi_path);
                 return false;
             }
         };
         if rewrite_ansi_as_utf8(&mut reader, &mut new_writer).is_err() {
             let _ = fs.remove_file(&new_tmp_path);
+            let _ = fs.remove_file(&ansi_path);
             return false;
         }
 
