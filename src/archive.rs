@@ -153,8 +153,7 @@ type HandleKey = usize;
 /// Global handle registry: maps handle keys to Archive instances.
 /// Uses Arc<Mutex<Archive>> so that with_archive can clone the Arc under the
 /// global lock, release it, and then work with the per-archive mutex. This
-/// prevents serializing all archives and avoids deadlocks when TC callbacks
-/// re-enter the plugin.
+/// keeps archives independent of each other instead of serializing every call.
 static HANDLE_REGISTRY: OnceLock<Mutex<HashMap<HandleKey, Arc<Mutex<Archive>>>>> = OnceLock::new();
 
 /// Next handle key counter.
@@ -163,6 +162,13 @@ static NEXT_HANDLE_KEY: OnceLock<std::sync::atomic::AtomicUsize> = OnceLock::new
 /// Get or initialize the handle registry.
 fn registry() -> &'static Mutex<HashMap<HandleKey, Arc<Mutex<Archive>>>> {
     HANDLE_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Lock the global registry, ignoring poisoning.
+/// A panic while a handle was inserted or removed must not make every later
+/// lookup fail: the map itself is not corrupted by such a panic.
+fn lock_registry() -> std::sync::MutexGuard<'static, HashMap<HandleKey, Arc<Mutex<Archive>>>> {
+    registry().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Get or initialize the next handle key counter.
@@ -407,6 +413,10 @@ impl Archive {
 /// `std::sync::Mutex` is not reentrant, so calling `with_archive` again for the
 /// same handle on the same thread (for example from a TC callback such as
 /// `ChangeVolProc`, which runs while the guard is already held) blocks forever.
+///
+/// Poisoning is ignored on purpose: `ffi_catch!` turns a panic in `f` into an
+/// error code, and without the recovery every later call for that handle would
+/// fail with `E_BAD_ARCHIVE`.
 pub(crate) fn with_archive<F, R>(h: Handle, f: F) -> Option<R>
 where
     F: FnOnce(&mut Archive) -> R,
@@ -417,12 +427,11 @@ where
     let key = h as HandleKey;
     // Take a clone of the Arc under the global lock, then release it.
     let arc = {
-        let reg = registry();
-        let guard = reg.lock().ok()?;
+        let guard = lock_registry();
         guard.get(&key)?.clone()
     };
     // Now work with the per-archive mutex.
-    let mut guard = arc.lock().ok()?;
+    let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
     Some(f(&mut guard))
 }
 
@@ -520,9 +529,7 @@ pub(crate) fn open<F: Fs>(fs: &F, name: String, open_result: &mut i32) -> Handle
     // Generate a new handle key and store in registry
     let key = next_handle_key().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let handle = key as Handle;
-    if let Ok(mut reg) = registry().lock() {
-        reg.insert(key, Arc::new(Mutex::new(ar)));
-    }
+    lock_registry().insert(key, Arc::new(Mutex::new(ar)));
     log_debug!("open: success, handle={}", handle);
     handle
 }
@@ -557,12 +564,10 @@ pub(crate) fn close(h: Handle) {
         return;
     }
     let key = h as HandleKey;
-    if let Ok(mut reg) = registry().lock() {
-        if reg.remove(&key).is_some() {
-            log_debug!("close: handle={}", h);
-        } else {
-            log_warn!("close: invalid or already closed handle={}", h);
-        }
+    if lock_registry().remove(&key).is_some() {
+        log_debug!("close: handle={}", h);
+    } else {
+        log_warn!("close: invalid or already closed handle={}", h);
     }
 }
 
@@ -1265,6 +1270,33 @@ mod tests {
             asked.iter().all(|p| !p.contains("\\\\")),
             "source path contained doubled backslash: {asked:?}"
         );
+    }
+
+    #[test]
+    #[serial]
+    fn test_with_archive_recovers_poisoned_mutex() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(&archive_path, "file.txt\t5\t2024.01.15\t12:30:45\r\n").unwrap();
+
+        let mut open_result = 0;
+        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        // A panic while the per-archive guard is held poisons the mutex.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let panicked = std::panic::catch_unwind(|| {
+            with_archive(handle, |_| panic!("simulated failure"));
+        });
+        std::panic::set_hook(hook);
+        assert!(panicked.is_err(), "the closure must have panicked");
+
+        // The handle must stay usable instead of reporting E_BAD_ARCHIVE forever.
+        let name = with_archive(handle, |ar| ar.next_entry().unwrap().file_name);
+        close(handle);
+
+        assert_eq!(name.as_deref(), Some("file.txt"));
     }
 
     #[test]
