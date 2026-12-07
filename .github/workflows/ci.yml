@@ -73,32 +73,95 @@ jobs:
         run: cargo build --release --target i686-pc-windows-msvc
 
       - name: Verify exports are undecorated (no _Name@N)
+        shell: pwsh
         run: |
           $dll = "target\i686-pc-windows-msvc\release\tc_diskdir_unicode.dll"
-          $exports = & dumpbin /exports $dll
-          Write-Host "=== Exports from $dll ==="
-          Write-Host $exports
-          # Check for stdcall decoration: _FunctionName@N
-          if ($exports -match '_\w+@\d+') {
-            Write-Error "FAIL: Found stdcall-decorated exports (e.g. _Name@N)"
+          if (-not (Test-Path $dll)) {
+            Write-Error "FAIL: DLL not found: $dll"
             exit 1
           }
-          # Verify all expected exports from diskdir.def are present (bare names)
-          $expected = @(
-            "OpenArchive", "OpenArchiveW", "CloseArchive", "ReadHeader",
-            "ReadHeaderEx", "ReadHeaderExW", "ProcessFile", "ProcessFileW",
-            "SetChangeVolProc", "SetChangeVolProcW", "SetProcessDataProc",
-            "SetProcessDataProcW", "PackFiles", "PackFilesW", "DeleteFiles",
-            "DeleteFilesW", "GetPackerCaps", "ConfigurePacker"
-          )
-          $missing = @()
-          foreach ($name in $expected) {
-            if ($exports -notmatch [regex]::Escape($name)) {
-              $missing += $name
+
+          # dumpbin is not on PATH on a fresh runner (no vcvars): locate the MSVC
+          # toolset through vswhere, which the runner image provides.
+          $dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
+          if (-not $dumpbin) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (-not (Test-Path $vswhere)) {
+              Write-Error "FAIL: vswhere.exe not found; cannot locate the MSVC toolset"
+              exit 1
+            }
+            $vsPath = & $vswhere -latest -prerelease -products * `
+              -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+              -property installationPath
+            if (-not $vsPath) {
+              Write-Error "FAIL: no Visual Studio installation with C++ tools found"
+              exit 1
+            }
+            $toolset = Get-ChildItem "$vsPath\VC\Tools\MSVC" -Directory |
+              Sort-Object { [version]$_.Name } -Descending |
+              Select-Object -First 1
+            if ($toolset) {
+              $dumpbin = Join-Path $toolset.FullName "bin\Hostx64\x64\dumpbin.exe"
+            }
+            if (-not $dumpbin -or -not (Test-Path $dumpbin)) {
+              Write-Error "FAIL: dumpbin.exe not found under $vsPath"
+              exit 1
             }
           }
-          if ($missing.Count -gt 0) {
-            Write-Error "FAIL: Missing expected exports: $($missing -join ', ')"
+
+          $dumpbinOutput = (& $dumpbin /nologo /exports $dll) -join "`n"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "FAIL: dumpbin exited with code $LASTEXITCODE"
             exit 1
           }
-          Write-Host "SUCCESS: All exports are undecorated and present."
+          Write-Host "=== Exports from $dll ==="
+          Write-Host $dumpbinOutput
+
+          # Export rows look like "  6    5 00001313 OpenArchive = _OpenArchive@4":
+          # the left side of "=" is the name stored in the PE export table, the right
+          # side is the internal (stdcall-decorated) symbol. Only the left side counts.
+          $names = @()
+          foreach ($line in $dumpbinOutput -split "`n") {
+            if ($line -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') {
+              $names += $Matches[1]
+            }
+          }
+          if ($names.Count -eq 0) {
+            Write-Error "FAIL: Could not parse any export names from dumpbin output"
+            exit 1
+          }
+
+          # Check for stdcall decoration in exported names: _FunctionName@N
+          $decorated = @($names | Where-Object { $_ -match '^[_@]\w+@\d+$' })
+          if ($decorated.Count -gt 0) {
+            Write-Error "FAIL: Found stdcall-decorated exports: $($decorated -join ', ')"
+            exit 1
+          }
+
+          # diskdir.def is the source of truth: build.rs passes it to the linker.
+          $defPath = "diskdir.def"
+          if (-not (Test-Path $defPath)) {
+            Write-Error "FAIL: $defPath not found"
+            exit 1
+          }
+          $expected = @(
+            Get-Content $defPath | ForEach-Object {
+              if ($_ -match '^\s+([A-Za-z_]\w*)\s*$') { $Matches[1] }
+            }
+          )
+          if ($expected.Count -eq 0) {
+            Write-Error "FAIL: Could not parse any export names from $defPath"
+            exit 1
+          }
+          $missing = @($expected | Where-Object { $names -notcontains $_ })
+          $unexpected = @($names | Where-Object { $expected -notcontains $_ })
+          if ($missing.Count -gt 0 -or $unexpected.Count -gt 0) {
+            if ($missing.Count -gt 0) {
+              Write-Error "FAIL: Missing expected exports: $($missing -join ', ')"
+            }
+            if ($unexpected.Count -gt 0) {
+              Write-Error "FAIL: Unexpected exports: $($unexpected -join ', ')"
+            }
+            exit 1
+          }
+          Write-Host "SUCCESS: All $($names.Count) exports are undecorated and match diskdir.def."
