@@ -47,7 +47,9 @@ pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle 
             return 0;
         }
         let d = &mut *data;
-        let name = cstr(d.arc_name);
+        // Total Commander always supplies a name, but a null pointer must not
+        // reach the C-string reader.
+        let name = opt_cstr(d.arc_name).unwrap_or_default();
         log_debug!("OpenArchive: arc_name={:?}", name);
         let mut open_result = 0;
         let h = open_real(name, &mut open_result);
@@ -182,7 +184,9 @@ pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handl
             return 0;
         }
         let d = &mut *data;
-        let name = wstr(d.arc_name);
+        // Total Commander always supplies a name, but a null pointer must not
+        // reach the C-string reader.
+        let name = opt_wstr(d.arc_name).unwrap_or_default();
         log_debug!("OpenArchiveW: arc_name={:?}", name);
         let mut open_result = 0;
         let h = open_real(name, &mut open_result);
@@ -298,4 +302,91 @@ pub unsafe extern "system" fn ConfigurePacker(parent: HWND, _dll_instance: isize
         let title = wide("About diskdir unicode");
         MessageBoxW(parent, text.as_ptr(), title.as_ptr(), MB_ICONINFORMATION);
     }, ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serial_test::serial;
+    use tempfile::TempDir;
+
+    fn open_data(arc_name: *const u8) -> OpenArchiveData {
+        OpenArchiveData {
+            arc_name,
+            open_mode: 0,
+            open_result: 0,
+            cmt_buf: std::ptr::null_mut(),
+            cmt_buf_size: 0,
+            cmt_size: 0,
+            cmt_state: 0,
+        }
+    }
+
+    fn open_data_w(arc_name: *const u16) -> OpenArchiveDataW {
+        OpenArchiveDataW {
+            arc_name,
+            open_mode: 0,
+            open_result: 0,
+            cmt_buf: std::ptr::null_mut(),
+            cmt_buf_size: 0,
+            cmt_size: 0,
+            cmt_state: 0,
+        }
+    }
+
+    /// Read the packed `open_result` field without forming an unaligned reference.
+    fn open_result_of(field: *const i32) -> i32 {
+        unsafe { std::ptr::read_unaligned(field) }
+    }
+
+    #[test]
+    #[serial]
+    fn open_archive_handles_null_arc_name() {
+        let mut data = open_data(std::ptr::null());
+        let h = unsafe { OpenArchive(&mut data) };
+        assert_eq!(h, 0, "null arc_name must not produce a handle");
+        let open_result = open_result_of(std::ptr::addr_of!(data.open_result));
+        assert_eq!(open_result, E_EOPEN, "null arc_name must report an open error");
+    }
+
+    #[test]
+    #[serial]
+    fn open_archive_w_handles_null_arc_name() {
+        let mut data = open_data_w(std::ptr::null());
+        let h = unsafe { OpenArchiveW(&mut data) };
+        assert_eq!(h, 0, "null arc_name must not produce a handle");
+        let open_result = open_result_of(std::ptr::addr_of!(data.open_result));
+        assert_eq!(open_result, E_EOPEN, "null arc_name must report an open error");
+    }
+
+    #[test]
+    #[serial]
+    fn open_archive_opens_existing_catalog() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("test.txt");
+        std::fs::write(&path, "test.txt\t123\t2024.01.15\t12:30:45\r\n").unwrap();
+
+        let mut name = crate::encoding::string_to_ansi(&path.to_string_lossy());
+        name.push(0);
+        let mut data = open_data(name.as_ptr());
+        let h = unsafe { OpenArchive(&mut data) };
+        let open_result = open_result_of(std::ptr::addr_of!(data.open_result));
+        assert_ne!(h, 0, "valid catalog must open, open_result={}", open_result);
+        unsafe { CloseArchive(h) };
+    }
+
+    #[test]
+    #[serial]
+    fn open_archive_w_opens_existing_catalog() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("test.txt");
+        std::fs::write(&path, "test.txt\t123\t2024.01.15\t12:30:45\r\n").unwrap();
+
+        let name = wide(&path.to_string_lossy());
+        let mut data = open_data_w(name.as_ptr());
+        let h = unsafe { OpenArchiveW(&mut data) };
+        let open_result = open_result_of(std::ptr::addr_of!(data.open_result));
+        assert_ne!(h, 0, "valid catalog must open, open_result={}", open_result);
+        unsafe { CloseArchive(h) };
+    }
 }
