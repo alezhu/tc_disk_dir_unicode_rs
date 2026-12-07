@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
 
 use crate::archive::{
-    close, fill_header, fill_header_ex, fill_header_ex_w, open, process_file, with_archive,
+    close, fill_header, fill_header_ex, fill_header_ex_w, open_real, process_file, with_archive,
 };
 use crate::encoding::{ansi_list, cstr, opt_cstr, opt_wstr, wide, wide_list, wstr};
 use crate::fs::RealFs;
@@ -50,7 +50,7 @@ pub unsafe extern "system" fn OpenArchive(data: *mut OpenArchiveData) -> Handle 
         let name = cstr(d.arc_name);
         log_debug!("OpenArchive: arc_name={:?}", name);
         let mut open_result = 0;
-        let h = open(&RealFs, name, &mut open_result);
+        let h = open_real(name, &mut open_result);
         // Per WCX spec open_result = 0 on success, else error code.
         let open_result_val = if h == 0 { open_result } else { 0 };
         d.open_result = open_result_val;
@@ -185,7 +185,7 @@ pub unsafe extern "system" fn OpenArchiveW(data: *mut OpenArchiveDataW) -> Handl
         let name = wstr(d.arc_name);
         log_debug!("OpenArchiveW: arc_name={:?}", name);
         let mut open_result = 0;
-        let h = open(&RealFs, name, &mut open_result);
+        let h = open_real(name, &mut open_result);
         let open_result_val = if h == 0 { open_result } else { 0 };
         d.open_result = open_result_val;
         log_debug!("OpenArchiveW: handle={}, open_result={}", h, open_result_val);

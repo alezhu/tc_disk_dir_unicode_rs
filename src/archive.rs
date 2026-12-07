@@ -14,8 +14,54 @@ use crate::constants::{CHUNK_SIZE, UTF8_BOM, FILE_ATTRIBUTE_DIRECTORY};
 use crate::dos_time::parse_dos_time;
 use crate::encoding::{ansi_to_string, copy_ansi, copy_wide, cstr, string_to_ansi, wide, wstr};
 use crate::fs::{Fs, FsWriter};
+#[cfg(test)]
+use crate::fs::MemFs;
 use crate::wcxhead::{MAX_PATH_ANSI, MAX_PATH_WIDE, *};
 use crate::{log_debug, log_err, log_warn};
+use std::io::BufReader;
+use std::fs::File;
+
+/// Enum replacing `Box<dyn BufRead + Send>` to avoid dynamic dispatch overhead.
+/// In release builds only the `Real` variant is used; `Mem` is for tests.
+#[cfg(not(test))]
+enum CatalogReader {
+    Real(BufReader<File>),
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+enum CatalogReader {
+    Real(BufReader<File>),
+    Mem(<MemFs as Fs>::Reader),
+}
+
+impl Read for CatalogReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            CatalogReader::Real(r) => r.read(buf),
+            #[cfg(test)]
+            CatalogReader::Mem(r) => r.read(buf),
+        }
+    }
+}
+
+impl BufRead for CatalogReader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            CatalogReader::Real(r) => r.fill_buf(),
+            #[cfg(test)]
+            CatalogReader::Mem(r) => r.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        match self {
+            CatalogReader::Real(r) => r.consume(amt),
+            #[cfg(test)]
+            CatalogReader::Mem(r) => r.consume(amt),
+        }
+    }
+}
 
 /// Strip drive/UNC prefix from a Windows path, returning the relative part.
 /// Handles:
@@ -179,7 +225,7 @@ fn next_handle_key() -> &'static std::sync::atomic::AtomicUsize {
 /// Open archive state; stored in the handle registry.
 pub(crate) struct Archive {
     name: String,
-    reader: Box<dyn BufRead + Send>,
+    reader: CatalogReader,
     utf8: bool,
     src_dir: String,
     /// Whether the optional leading source-directory line has been handled.
@@ -435,24 +481,11 @@ where
     Some(f(&mut guard))
 }
 
-/// Open archive and return handle (0 on error, code in `open_result`).
-pub(crate) fn open<F: Fs>(fs: &F, name: String, open_result: &mut i32) -> Handle {
+// Internal function that works with a CatalogReader directly.
+fn open_with_reader(reader: CatalogReader, name: String, open_result: &mut i32) -> Handle {
     log_debug!("open: name={}", name);
-    let reader = match fs.open_read(Path::new(&name)) {
-        Ok(r) => r,
-        Err(e) => {
-            log_err!("open: failed to open file: {}", e);
-            *open_result = E_EOPEN;
-            return 0;
-        }
-    };
-    let mut reader: Box<dyn BufRead + Send> = Box::new(reader);
-
-    // Peek first few lines to validate format before accepting.
-    // Format: optional first line without TAB (src_dir), then lines with TAB-separated fields.
+    let mut reader = reader;
     let mut utf8 = false;
-    // Lines read for validation are parsed first by the archive reader, so the
-    // file itself is read once and never reopened or seeked.
     let mut pending_lines = Vec::new();
     {
         if let Ok(b) = reader.fill_buf() {
@@ -532,6 +565,36 @@ pub(crate) fn open<F: Fs>(fs: &F, name: String, open_result: &mut i32) -> Handle
     lock_registry().insert(key, Arc::new(Mutex::new(ar)));
     log_debug!("open: success, handle={}", handle);
     handle
+}
+
+/// Open archive using the real filesystem (production entry point).
+pub(crate) fn open_real(name: String, open_result: &mut i32) -> Handle {
+    use std::fs::File;
+    use std::io::BufReader;
+    let reader = match File::open(&name) {
+        Ok(f) => CatalogReader::Real(BufReader::new(f)),
+        Err(e) => {
+            log_err!("open: failed to open file: {}", e);
+            *open_result = E_EOPEN;
+            return 0;
+        }
+    };
+    open_with_reader(reader, name, open_result)
+}
+
+/// Open archive using the in-memory filesystem (test entry point).
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn open_mem(fs: &MemFs, name: String, open_result: &mut i32) -> Handle {
+    let reader = match fs.open_read(Path::new(&name)) {
+        Ok(r) => CatalogReader::Mem(r),
+        Err(e) => {
+            log_err!("open: failed to open file: {}", e);
+            *open_result = E_EOPEN;
+            return 0;
+        }
+    };
+    open_with_reader(reader, name, open_result)
 }
 
 /// Validate that a line looks like a diskdir entry: name<TAB>size<TAB>date<TAB>time
@@ -891,7 +954,7 @@ pub(crate) unsafe fn process_file<F: Fs>(
 #[cfg(test)]
 mod tests {
     use super::{
-        close, find_unc_root_end, open, process_file, read_capped_line, strip_drive,
+        close, find_unc_root_end, open_real, process_file, read_capped_line, strip_drive,
         strip_drive_letter_prefix, strip_entry_rel_path, unescape_filename, with_archive,
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
@@ -910,7 +973,7 @@ mod tests {
         fs::write(&archive_path, "first line\r\nsecond line\r\n").unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
 
         assert_eq!(handle, 0, "plain text must not open as a catalog");
         assert_eq!(open_result, E_UNKNOWN_FORMAT);
@@ -927,7 +990,7 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let (entry1, entry2, bad) = with_archive(handle, |ar| {
@@ -956,7 +1019,7 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let (entry1, entry2, bad) = with_archive(handle, |ar| {
@@ -990,7 +1053,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("missing").join("nested");
@@ -1030,7 +1093,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1182,7 +1245,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1239,7 +1302,7 @@ mod tests {
         fs::write(&archive_path, content).unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out");
@@ -1280,7 +1343,7 @@ mod tests {
         fs::write(&archive_path, "file.txt\t5\t2024.01.15\t12:30:45\r\n").unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         // A panic while the per-archive guard is held poisons the mutex.
@@ -1409,8 +1472,7 @@ mod tests {
             .unwrap();
 
             let mut open_result = 0;
-            let handle = open(
-                &RealFs,
+            let handle = open_real(
                 archive_path.to_string_lossy().into_owned(),
                 &mut open_result,
             );
@@ -1458,7 +1520,7 @@ mod tests {
         .unwrap();
 
         let mut open_result = 0;
-        let handle = open(&RealFs, archive_path.to_string_lossy().into_owned(), &mut open_result);
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
         assert_ne!(handle, 0, "open failed with {open_result}");
 
         let dest = dir.path().join("out").join("nested");

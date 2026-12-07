@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Internal: removed empty `.cargo/config.toml` file.
 - Internal: simplified `test_with_archive_recovers_poisoned_mutex` by removing manual panic hook manipulation (cargo hides panic output in passing tests by default).
 - Internal: enhanced `MemFs` with injectable failures for flush, remove_file, and temporary file creation after N calls; added `put_file_with_time` for precise modification time control; added `list_dir` and `assert_no_temp_files` for test cleanup verification; added tests for all new capabilities.
+- Internal: replaced `Box<dyn BufRead>` with a concrete `CatalogReader` enum in archive handling, eliminating dynamic dispatch and keeping the release x64 DLL size at the baseline 231,936 bytes (no increase from the filesystem abstraction).
 
 ### Fixed
 
