@@ -634,7 +634,7 @@ fn size_parts(size: Option<u64>) -> (i32, i32) {
 }
 
 pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entry) {
-    ptr::write_bytes(data, 0, 1);
+    ptr::write_bytes(data as *mut u8, 0, std::mem::size_of::<HeaderData>());
     copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, MAX_PATH_ANSI, arc_name);
     copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, MAX_PATH_ANSI, &e.file_name);
     if e.is_dir {
@@ -647,9 +647,18 @@ pub(crate) unsafe fn fill_header(data: *mut HeaderData, arc_name: &str, e: &Entr
 }
 
 pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: &Entry) {
-    // Don't touch reserved (and comment fields): their size in TC header doesn't depend on us.
-    let head = std::mem::offset_of!(HeaderDataEx, reserved);
-    ptr::write_bytes(data as *mut u8, 0, head);
+    // Preserve fields owned by Total Commander.
+    let cmt_buf = (*data).cmt_buf;
+    let cmt_buf_size = (*data).cmt_buf_size;
+    let cmt_size = (*data).cmt_size;
+    let cmt_state = (*data).cmt_state;
+    let reserved = (*data).reserved;
+    ptr::write_bytes(data as *mut u8, 0, std::mem::size_of::<HeaderDataEx>());
+    (*data).cmt_buf = cmt_buf;
+    (*data).cmt_buf_size = cmt_buf_size;
+    (*data).cmt_size = cmt_size;
+    (*data).cmt_state = cmt_state;
+    (*data).reserved = reserved;
     copy_ansi(addr_of_mut!((*data).arc_name) as *mut u8, MAX_PATH_WIDE, arc_name);
     copy_ansi(addr_of_mut!((*data).file_name) as *mut u8, MAX_PATH_WIDE, &e.file_name);
     if e.is_dir {
@@ -664,9 +673,18 @@ pub(crate) unsafe fn fill_header_ex(data: *mut HeaderDataEx, arc_name: &str, e: 
 }
 
 pub(crate) unsafe fn fill_header_ex_w(data: *mut HeaderDataExW, arc_name: &str, e: &Entry) {
-    // Don't touch Reserved: its size in TC header doesn't depend on us.
-    let head = std::mem::offset_of!(HeaderDataExW, reserved);
-    ptr::write_bytes(data as *mut u8, 0, head);
+    // Preserve fields owned by Total Commander.
+    let cmt_buf = (*data).cmt_buf;
+    let cmt_buf_size = (*data).cmt_buf_size;
+    let cmt_size = (*data).cmt_size;
+    let cmt_state = (*data).cmt_state;
+    let reserved = (*data).reserved;
+    ptr::write_bytes(data as *mut u8, 0, std::mem::size_of::<HeaderDataExW>());
+    (*data).cmt_buf = cmt_buf;
+    (*data).cmt_buf_size = cmt_buf_size;
+    (*data).cmt_size = cmt_size;
+    (*data).cmt_state = cmt_state;
+    (*data).reserved = reserved;
     copy_wide(addr_of_mut!((*data).arc_name) as *mut u16, MAX_PATH_WIDE, arc_name);
     copy_wide(addr_of_mut!((*data).file_name) as *mut u16, MAX_PATH_WIDE, &e.file_name);
     if e.is_dir {
