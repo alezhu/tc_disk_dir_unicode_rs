@@ -21,7 +21,7 @@ pub(crate) fn pack_dos_time(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16) ->
     // DOS time: 5 bits hour (0-23), 6 bits minute (0-59), 5 bits second/2 (0-29, representing 0-58)
     if !(1980..=2107).contains(&y)
         || !(1..=12).contains(&mo)
-        || !(1..=31).contains(&d)
+        || !valid_day(y, mo, d)
         || h > 23
         || mi > 59
         || s > 59
@@ -31,6 +31,18 @@ pub(crate) fn pack_dos_time(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16) ->
     let date = ((y - 1980) as u32) << 9 | ((mo as u32) << 5) | d as u32;
     let time = ((h as u32) << 11) | ((mi as u32) << 5) | (s as u32 >> 1);
     ((date << 16) | time) as i32
+}
+
+fn valid_day(year: u16, month: u16, day: u16) -> bool {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= days
 }
 
 /// "year.month.day" + "h:min.sec" -> DOS time, or -1 (unknown time).
@@ -48,8 +60,8 @@ pub(crate) fn parse_dos_time(date: Option<&str>, time: Option<&str>) -> i32 {
     if !(1980..=2107).contains(&y) {
         return -1;
     }
-    // Validate month (1-12), day (1-31)
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+    // Validate month and actual day of month.
+    if !(1..=12).contains(&mo) || !valid_day(y, mo, d) {
         return -1;
     }
     let (mut h, mut mi, mut s) = (0u16, 0u16, 0u16);
@@ -230,6 +242,12 @@ mod tests {
     fn invalid_day_returns_unknown() {
         assert_eq!(parse_dos_time(Some("2026.01.00"), None), -1);
         assert_eq!(parse_dos_time(Some("2026.01.32"), None), -1);
+    }
+
+    #[test]
+    fn february_day_must_exist_in_calendar() {
+        assert_eq!(parse_dos_time(Some("2023.02.29"), None), -1);
+        assert_ne!(parse_dos_time(Some("2024.02.29"), None), -1);
         assert_eq!(pack_dos_time(2026, 1, 0, 0, 0, 0), -1);
         assert_eq!(pack_dos_time(2026, 1, 32, 0, 0, 0), -1);
     }

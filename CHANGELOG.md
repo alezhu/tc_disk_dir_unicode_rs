@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An unexpected internal error in the plugin is reported as an operation error instead of closing Total Commander.
 - Opening a catalog reads the file once: it is no longer closed and reopened after the format check, so the catalog cannot change underneath the plugin while it is being opened.
 - Creating a catalog whose names need UTF-8 while earlier names are already stored in the system code page no longer fails or corrupts those earlier names; names such as Cyrillic ones are converted correctly alongside emoji and other non-ANSI names.
+- Impossible calendar dates (such as February 30) are no longer stored in catalogs; such entries keep an unknown date instead.
 
 ## [1.0.0] - 2026-12-04
 
