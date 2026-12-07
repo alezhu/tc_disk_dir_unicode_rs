@@ -96,7 +96,12 @@ pub(crate) fn local_systemtime_from_filetime(t: u64) -> io::Result<SYSTEMTIME> {
         }
 
         let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
-        GetTimeZoneInformation(&mut tzi);
+        if GetTimeZoneInformation(&mut tzi) == u32::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "GetTimeZoneInformation failed",
+            ));
+        }
 
         let mut local_st: SYSTEMTIME = std::mem::zeroed();
         if SystemTimeToTzSpecificLocalTime(&tzi, &utc_st, &mut local_st) == 0 {
@@ -125,7 +130,12 @@ fn dos_time_to_filetime_utc(dos: u32) -> io::Result<FILETIME> {
     };
 
     let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
-    unsafe { GetTimeZoneInformation(&mut tzi) };
+    if unsafe { GetTimeZoneInformation(&mut tzi) } == u32::MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "GetTimeZoneInformation failed",
+        ));
+    }
 
     let mut utc_st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe {
