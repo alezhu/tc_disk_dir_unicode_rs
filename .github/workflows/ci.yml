@@ -4,6 +4,19 @@ on:
   push:
     branches:
       - '**'
+    paths:
+      - 'src/**'
+      - 'examples/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'build.ps1'
+      - 'build.bat'
+      - 'publish.ps1'
+      - 'publish.bat'
+      - 'diskdir.def'
+      - 'pluginst.inf'
+      - '.github/workflows/**'
   pull_request:
   workflow_call:
   workflow_dispatch:
