@@ -27,10 +27,17 @@ both 32-bit and 64-bit Total Commander.
 
 The plugin is provided in two variants, differing in how the C runtime (CRT) is linked:
 
-| Variant | Archive name | CRT linking | Size | Dependencies | Use when |
-|---------|--------------|-------------|------|--------------|----------|
-| **Static** | `tc_diskdir_unicode_<version>_static.zip` | Statically linked (`+crt-static`) | Larger (~200 KB per DLL) | **None** — fully self-contained | You want a drop-in DLL that works on any Windows without extra installers |
-| **Dynamic** | `tc_diskdir_unicode_<version>_dynamic.zip` | Dynamically linked (`-crt-static`) | Smaller (~50 KB per DLL) | Requires **Visual C++ Redistributable** | You prefer minimal size and the target machines already have the VC++ runtime |
+- **Static** (`tc_diskdir_unicode_<version>_static.zip`)
+  - CRT linking: Statically linked (`+crt-static`)
+  - Size: Larger (~200 KB per DLL)
+  - Dependencies: **None** — fully self-contained
+  - Use when: You want a drop-in DLL that works on any Windows without extra installers
+
+- **Dynamic** (`tc_diskdir_unicode_<version>_dynamic.zip`)
+  - CRT linking: Dynamically linked (`-crt-static`)
+  - Size: Smaller (~50 KB per DLL)
+  - Dependencies: Requires **Visual C++ Redistributable**
+  - Use when: You prefer minimal size and the target machines already have the VC++ runtime
 
 Both archives contain the same four files:
 - `tc_diskdir_unicode.wcx` — 32-bit plugin
