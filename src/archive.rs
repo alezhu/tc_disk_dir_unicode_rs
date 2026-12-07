@@ -339,10 +339,18 @@ impl Archive {
             // Strip drive/UNC prefix to get relative file_name
             let file_name = strip_drive(&full).to_owned();
 
-            // Determine src_dir from the first entry's full path
+            // Determine src_dir from the first entry's full path.
+            // The drive/UNC root is taken together with the separator that
+            // follows it ("C:\", "\\server\share\"), because entry names keep
+            // that separator: "C:" + "a\b.txt" would be relative to the current
+            // directory of the drive, and "\\server\share" + "dir\f.txt" would
+            // lose the separator entirely.
             if self.src_dir.is_empty() {
                 let stripped = strip_drive(&full);
-                let prefix_len = full.len() - stripped.len();
+                let mut prefix_len = full.len() - stripped.len();
+                if stripped.starts_with(['\\', '/']) {
+                    prefix_len += 1;
+                }
                 self.src_dir = full[..prefix_len].to_owned();
                 log_debug!("next_entry: determined src_dir={}", self.src_dir);
             }
@@ -882,6 +890,7 @@ mod tests {
         MAX_LINE_BYTES, MAX_PATH_ANSI, PK_EXTRACT, PK_VOL_ASK,
     };
     use crate::wcxhead::{E_END_ARCHIVE, E_UNKNOWN_FORMAT};
+    use serial_test::serial;
     use std::fs;
     use std::sync::Mutex;
 
@@ -1144,7 +1153,10 @@ mod tests {
         1
     }
 
+    // The volume-change callback is global (RELOCATED_ROOT), so these tests
+    // must not run in parallel with each other.
     #[test]
+    #[serial(volume_callback)]
     fn test_volume_change_updates_base_directory() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("Photos");
@@ -1199,6 +1211,7 @@ mod tests {
     /// Windows normalizes `Z:\dir\\file.txt`, but the doubled separator leaks
     /// into the path passed to the volume-change callback and into logs.
     #[test]
+    #[serial(volume_callback)]
     fn test_process_file_no_doubled_separator_for_leading_backslash_name() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("Photos");
@@ -1243,7 +1256,9 @@ mod tests {
         assert_eq!(fs::read(dest.join("trip").join("2.jpg")).unwrap(), b"second");
 
         // No observed source path may contain a doubled backslash.
-        let asked = ASKED_SOURCE_PATHS.lock().unwrap();
+        let asked: Vec<String> = ASKED_SOURCE_PATHS.lock().unwrap().clone();
+        *RELOCATED_ROOT.lock().unwrap() = String::new();
+        ASKED_SOURCE_PATHS.lock().unwrap().clear();
         assert!(
             asked.iter().all(|p| !p.contains("\\\\")),
             "source path contained doubled backslash: {asked:?}"
@@ -1338,14 +1353,19 @@ mod tests {
 
     #[test]
     fn test_next_entry_recognizes_full_path_prefixes() {
+        // src_dir captures the root together with its trailing separator, so
+        // it always ends with a separator and joining it with the entry name
+        // rebuilds the original full path.
         let cases = [
-            (r"\\server\share\dir\file.txt", r"\dir\file.txt", r"\\server\share"),
-            (r"\\nas\share\dir\file.txt", r"\dir\file.txt", r"\\nas\share"),
-            (r"\\?\C:\dir\file.txt", r"\dir\file.txt", r"\\?\C:"),
+            (r"C:\dir\file.txt", r"\dir\file.txt", r"C:\"),
+            (r"C:dir\file.txt", r"dir\file.txt", r"C:"),
+            (r"\\server\share\dir\file.txt", r"\dir\file.txt", r"\\server\share\"),
+            (r"\\nas\share\dir\file.txt", r"\dir\file.txt", r"\\nas\share\"),
+            (r"\\?\C:\dir\file.txt", r"\dir\file.txt", r"\\?\C:\"),
             (
                 r"\\?\UNC\server\share\dir\file.txt",
                 r"\dir\file.txt",
-                r"\\?\UNC\server\share",
+                r"\\?\UNC\server\share\",
             ),
         ];
         for (full, expected_name, expected_src_dir) in cases {
@@ -1372,7 +1392,64 @@ mod tests {
 
             assert_eq!(entry.file_name, expected_name, "file_name for {full}");
             assert_eq!(src_dir, expected_src_dir, "src_dir for {full}");
+
+            let joined =
+                format!("{src_dir}{}", entry.file_name.trim_start_matches(['\\', '/']));
+            assert_eq!(joined, full, "src_dir + file_name for {full}");
         }
+    }
+
+    #[test]
+    fn test_full_path_without_header_line_extracts_real_file() {
+        // A catalog whose first line is already a full-path entry (no src_dir
+        // header) must still resolve the source: the drive root taken from the
+        // entry has to keep its separator, otherwise "C:" + "dir\file.txt"
+        // points at the current directory of the drive instead of its root.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("sub").join("file.txt");
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        fs::write(&src, b"payload").unwrap();
+
+        let full = src.to_string_lossy().into_owned();
+        // The temporary directory lives on a local drive, e.g. "C:\Users\...".
+        assert!(
+            full.len() > 3 && full.as_bytes()[1] == b':' && full.as_bytes()[2] == b'\\',
+            "unexpected temp path: {full}"
+        );
+        let drive_root = full[..3].to_owned(); // e.g. "C:\"
+        let rel_path = full[2..].to_owned(); // e.g. "\Users\...\file.txt"
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            format!("{full}\t7\t2024.01.15\t12:30:45\r\n"),
+        )
+        .unwrap();
+
+        let mut open_result = 0;
+        let handle = open(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let dest = dir.path().join("out").join("nested");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let (result, src_dir, file_name) = unsafe {
+            with_archive(handle, |ar| {
+                let entry = ar.next_entry().unwrap();
+                let result = process_file(
+                    ar,
+                    PK_EXTRACT,
+                    Some(dest_str.clone()),
+                    Some("file.txt".to_owned()),
+                );
+                (result, ar.src_dir.clone(), entry.file_name)
+            })
+            .unwrap()
+        };
+        close(handle);
+
+        assert_eq!(result, 0, "extraction failed with {result}");
+        assert_eq!(src_dir, drive_root, "src_dir must be the root of the drive");
+        assert_eq!(file_name, rel_path, "file_name must be the path inside the root");
+        assert_eq!(fs::read(dest.join("file.txt")).unwrap(), b"payload");
     }
 
     // --- strip_drive tests ---

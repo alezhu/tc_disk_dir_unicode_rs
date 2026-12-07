@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - GitHub Actions workflow to build and release both variants on tag push
 - Build scripts (`build.ps1`, `publish.ps1`) support `-StaticOnly` and `-DynamicOnly` switches
 - `publish.ps1` accepts `-ExpectedVersion` and `-StrictVersion`, so a release fails when the tag, `Cargo.toml` and `pluginst.inf` disagree on the version
-- Catalogs that record full paths, including network paths (`\\server\share`) and long paths (`\\?\`), are opened and copied back correctly.
+- Catalogs that record full paths, including network paths (`\\server\share`) and long paths (`\\?\`), are opened and copied back correctly, also when the catalog has no header line with the base folder.
 - File and folder names containing TAB, LF or CR characters are stored and read back correctly.
 
 ### Fixed
