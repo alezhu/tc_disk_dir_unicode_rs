@@ -381,10 +381,13 @@ pub(crate) fn pack_files<F: Fs>(fs: &F, packed: &str, src: &str, items: &[String
     );
 
     // Finalize: flush and get the final temp path.
+    // Get the temp path before finalize() so we can clean up if flush fails.
+    let tmp_path = writer.tmp_path().to_path_buf();
     let final_tmp_path = match writer.finalize() {
         Some(p) => p,
         None => {
             log_err!("pack_files: flush error");
+            let _ = fs.remove_file(&tmp_path);
             return E_EWRITE;
         }
     };
