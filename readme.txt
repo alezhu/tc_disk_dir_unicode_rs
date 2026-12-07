@@ -85,5 +85,9 @@ This is free software, provided "as-is", without any warranty.
 
 History
 -------
+2026.12.07  Version 1.1.0
+            Two installation packages (self-contained and smaller one using
+            the Visual C++ runtime), catalogs with full paths, and many
+            reliability fixes.
 2026.12.04  Version 1.0.0
             First public release: Unicode file and folder names, 32- and 64-bit builds.
