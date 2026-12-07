@@ -44,7 +44,7 @@ Commander на Rust. Создаёт текстовые списки (катал�
 Оба архива содержат одни и те же четыре файла:
 - `tc_diskdir_unicode.wcx` — 32-битный плагин
 - `tc_diskdir_unicode.wcx64` — 64-битный плагин
-- `readme.txt` — заметки об установке
+- `readme.txt` — описание плагина
 - `pluginst.inf` — дескриптор автоустановки
 
 ### Visual C++ Redistributable (для динамического варианта)

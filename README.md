@@ -42,7 +42,7 @@ The plugin is provided in two variants, differing in how the C runtime (CRT) is 
 Both archives contain the same four files:
 - `tc_diskdir_unicode.wcx` — 32-bit plugin
 - `tc_diskdir_unicode.wcx64` — 64-bit plugin
-- `readme.txt` — installation notes
+- `readme.txt` — plugin description
 - `pluginst.inf` — auto-install descriptor
 
 ### Visual C++ Redistributable (for the dynamic variant)
