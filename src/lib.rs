@@ -17,6 +17,7 @@
 //! - `pack`     — packing directory into archive;
 //! - `dos_time` — DOS time <-> SYSTEMTIME/FILETIME;
 //! - `encoding` — ANSI/UTF-16/UTF-8 and C-strings;
+//! - `fs`       — filesystem operations abstraction;
 //! - `logging`  — optional diagnostic logging (controlled by `DISKDIR_LOG`);
 //! - `temp_file` — unique temporary files next to their final destination.
 
@@ -32,6 +33,8 @@ mod constants;
 mod dos_time;
 mod encoding;
 mod exports;
+#[allow(dead_code)]
+mod fs;
 #[allow(dead_code)]
 mod wcxhead;
 mod logging;

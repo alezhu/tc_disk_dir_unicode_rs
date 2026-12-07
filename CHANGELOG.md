@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Catalogs that record full paths, including network paths (`\\server\share`) and long paths (`\\?\`), are opened and copied back correctly, also when the catalog has no header line with the base folder.
 - File and folder names containing TAB, LF or CR characters are stored and read back correctly.
 
+### Changed
+
+- Internal: introduced a filesystem abstraction for file operations (no user-visible change).
+
 ### Fixed
 
 - Double backslash no longer appears in source paths when an entry name has a leading separator and src_dir already ends with a backslash (Windows normalises it, but it was ugly in logs and leaked into volume-change callbacks).
