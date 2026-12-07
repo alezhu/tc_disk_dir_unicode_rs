@@ -188,6 +188,78 @@ mod integration_tests {
         assert!(content.contains("pack_files:"), "Log missing pack_files entries");
     }
 
+    /// Regression test: switching the catalog from ANSI to UTF-8 must re-read
+    /// the lines already written to the ANSI file as raw bytes and decode them
+    /// through the system code page. Cyrillic names in cp1251 are not valid
+    /// UTF-8, so reading them with `BufRead::lines()` used to fail and packing
+    /// returned E_EWRITE; names whose bytes happened to be valid UTF-8 were
+    /// stored undecoded.
+    #[test]
+    #[serial]
+    fn test_pack_switch_to_utf8_keeps_ansi_and_non_ansi_names() {
+        use crate::archive::with_archive;
+        use crate::encoding::{ansi_representable, string_to_ansi};
+
+        std::env::remove_var("DISKDIR_LOG");
+        reset_for_test();
+
+        let temp_dir = TempDir::new().unwrap();
+        let src_dir = temp_dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        // On a code page where the Cyrillic name is representable (cp1251),
+        // the switch happens at the emoji. On a non-Cyrillic code page it
+        // happens earlier, so add an ANSI-representable non-ASCII name first:
+        // the ANSI file then already contains non-UTF-8 bytes on any system.
+        let anchor = ["é.txt", "ä.txt", "ñ.txt", "Я.txt", "Ω.txt", "中.txt"]
+            .into_iter()
+            .find(|name| {
+                ansi_representable(name) && string_to_ansi(name).iter().any(|&b| b >= 0x80)
+            });
+        let mut items = Vec::new();
+        if let Some(anchor) = anchor {
+            items.push(anchor.to_string());
+        }
+        items.push("Привет.txt".to_string());
+        items.push("😀.txt".to_string());
+        for item in &items {
+            fs::write(src_dir.join(item), b"data").unwrap();
+        }
+
+        let src = format!("{}\\", src_dir.to_string_lossy());
+        let packed_file = temp_dir.path().join("catalog.txt");
+        let result = pack_files(packed_file.to_string_lossy().as_ref(), &src, &items);
+
+        assert_eq!(result, 0, "pack_files failed with code {result}");
+        let raw = fs::read(&packed_file).unwrap();
+        assert!(
+            raw.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "catalog with a non-ANSI name must be UTF-8 with BOM"
+        );
+
+        let mut open_result = 0;
+        let handle = open(packed_file.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+        let names = with_archive(handle, |ar| {
+            let mut names = Vec::new();
+            while let Ok(entry) = ar.next_entry() {
+                names.push(entry.file_name);
+            }
+            names
+        })
+        .unwrap();
+        close(handle);
+
+        assert!(
+            names.iter().any(|n| n == "Привет.txt"),
+            "Cyrillic name must be read back correctly, got {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "😀.txt"),
+            "emoji name must be read back correctly, got {names:?}"
+        );
+    }
+
     #[test]
     #[serial]
     fn test_open_rejects_oversized_line() {

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use crate::constants::UTF8_BOM;
 use crate::dos_time::local_systemtime_from_filetime;
-use crate::encoding::{ansi_representable, string_to_ansi, wide};
+use crate::encoding::{ansi_representable, ansi_to_string, string_to_ansi, wide};
 use crate::wcxhead::{
     ProcessDataProc, ProcessDataProcW, E_EABORTED, E_ECREATE, E_EWRITE, E_NO_FILES,
 };
@@ -119,22 +119,10 @@ impl PackWriter {
                 return false;
             }
         };
-        let reader = BufReader::new(ansi_file);
-        for line_result in reader.lines() {
-            let line = match line_result {
-                Ok(l) => l,
-                Err(_) => {
-                    let _ = fs::remove_file(&new_tmp_path);
-                    return false;
-                }
-            };
-            // Line already has CRLF from ANSI file; write as-is in UTF-8.
-            if new_writer.write_all(line.as_bytes()).is_err()
-                || new_writer.write_all(b"\r\n").is_err()
-            {
-                let _ = fs::remove_file(&new_tmp_path);
-                return false;
-            }
+        let mut reader = BufReader::new(ansi_file);
+        if rewrite_ansi_as_utf8(&mut reader, &mut new_writer).is_err() {
+            let _ = fs::remove_file(&new_tmp_path);
+            return false;
         }
 
         // Clean up ANSI temp file.
@@ -166,6 +154,28 @@ impl PackWriter {
     /// Whether we're in UTF-8 mode (for logging).
     fn is_utf8(&self) -> bool {
         self.utf8
+    }
+}
+
+/// Copy CRLF-terminated ANSI lines from `reader` to `writer` as UTF-8.
+///
+/// The lines were written through `string_to_ansi`, so they are byte sequences
+/// of the system code page, not UTF-8. Some of them (e.g. Cyrillic cp1251
+/// bytes) are invalid UTF-8, so the bytes must be read raw and decoded as ANSI
+/// before being written back in UTF-8.
+fn rewrite_ansi_as_utf8<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<()> {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            return Ok(());
+        }
+        while matches!(buf.last(), Some(b'\n') | Some(b'\r')) {
+            buf.pop();
+        }
+        let line = ansi_to_string(&buf);
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\r\n")?;
     }
 }
 
@@ -418,7 +428,27 @@ pub(crate) fn pack_files(packed: &str, src: &str, items: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_filename;
+    use super::{escape_filename, rewrite_ansi_as_utf8};
+    use crate::encoding::ansi_to_string;
+
+    /// The ANSI file written before the switch is not UTF-8: its bytes must be
+    /// decoded through the system code page, otherwise re-reading a name like
+    /// "Привет.txt" in cp1251 fails with an invalid UTF-8 error.
+    #[test]
+    fn test_rewrite_ansi_as_utf8_decodes_ansi_bytes() {
+        // 0x80..0x82 are invalid UTF-8 lead bytes on every code page.
+        let ansi_entry: &[u8] = b"\x80\x81\x82.txt\t0\t2024.1.1\t0:0.0";
+        let mut input = Vec::new();
+        input.extend_from_slice(b"C:\\src\\\r\n");
+        input.extend_from_slice(ansi_entry);
+        input.extend_from_slice(b"\r\n");
+
+        let mut output = Vec::new();
+        rewrite_ansi_as_utf8(&mut &input[..], &mut output).unwrap();
+
+        let expected = format!("C:\\src\\\r\n{}\r\n", ansi_to_string(ansi_entry));
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+    }
 
     #[test]
     fn test_escape_filename_tab() {

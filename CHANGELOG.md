@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - After you point the plugin to a moved source folder once, it remembers the new base folder correctly and can copy all remaining files from there without asking for each file again.
 - An unexpected internal error in the plugin is reported as an operation error instead of closing Total Commander.
 - Opening a catalog reads the file once: it is no longer closed and reopened after the format check, so the catalog cannot change underneath the plugin while it is being opened.
+- Creating a catalog whose names need UTF-8 while earlier names are already stored in the system code page no longer fails or corrupts those earlier names; names such as Cyrillic ones are converted correctly alongside emoji and other non-ANSI names.
 
 ## [1.0.0] - 2026-12-04
 
