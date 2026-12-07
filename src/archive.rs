@@ -604,21 +604,11 @@ fn validate_entry_line(line: &str) -> bool {
     let mut fields = line.split('\t');
     let name = fields.next().unwrap_or("");
     // A missing size field means the line has no TAB at all, so it is not an entry.
-    let Some(size) = fields.next() else {
-        return false;
-    };
-    // At minimum: name must be present. Size may be empty (directories) or non-numeric.
-    if name.is_empty() {
+    if fields.next().is_none() {
         return false;
     }
-    // If size is present and non-empty, it should be a valid number.
-    // Empty size is allowed (for directories). Invalid size will be treated as None by the parser.
-    if !size.trim().is_empty() && size.trim().parse::<u64>().is_err() {
-        return false;
-    }
-    // Date and time are optional in archive format, but if present should be parseable
-    // (parse_dos_time handles None gracefully)
-    true
+    // Size may be empty or non-numeric; the parser treats those as unknown.
+    !name.is_empty()
 }
 
 /// Release handle: free archive state.
@@ -977,6 +967,26 @@ mod tests {
 
         assert_eq!(handle, 0, "plain text must not open as a catalog");
         assert_eq!(open_result, E_UNKNOWN_FORMAT);
+    }
+
+    #[test]
+    fn test_open_accepts_entry_with_unknown_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("catalog.txt");
+        fs::write(
+            &archive_path,
+            "C:\\\r\nfile.txt\tunknown\t2024.01.15\t12:30:45\r\n",
+        )
+        .unwrap();
+
+        let mut open_result = 0;
+        let handle = open_real(archive_path.to_string_lossy().into_owned(), &mut open_result);
+        assert_ne!(handle, 0, "open failed with {open_result}");
+
+        let entry = with_archive(handle, |ar| ar.next_entry()).unwrap();
+        close(handle);
+
+        assert_eq!(entry.unwrap().size, None);
     }
 
     #[test]
