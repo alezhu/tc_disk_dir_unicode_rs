@@ -402,9 +402,11 @@ impl Archive {
 /// Execute a closure with the Archive for the given handle, if valid.
 /// This avoids returning a lock guard directly, using a closure instead.
 /// The global registry lock is only held to look up and clone the Arc.
-/// The per-archive mutex is then used for the actual operation, allowing
-/// concurrent access to different archives and preventing deadlocks when
-/// TC callbacks re-enter the plugin.
+/// The per-archive mutex is then used for the actual operation, so different
+/// archives can be accessed concurrently. It does not make re-entry safe:
+/// `std::sync::Mutex` is not reentrant, so calling `with_archive` again for the
+/// same handle on the same thread (for example from a TC callback such as
+/// `ChangeVolProc`, which runs while the guard is already held) blocks forever.
 pub(crate) fn with_archive<F, R>(h: Handle, f: F) -> Option<R>
 where
     F: FnOnce(&mut Archive) -> R,
